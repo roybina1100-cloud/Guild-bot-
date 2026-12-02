@@ -51,7 +51,13 @@ class TermHostViewModel(
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), CachedLicenseState())
 
     private val _dialogState = MutableStateFlow(
-        TermHostDialogUiState(deviceId = CryptoVault.getOrCreateDeviceFingerprint(appContext))
+        TermHostDialogUiState(
+            deviceId = runCatching {
+                CryptoVault.getOrCreateDeviceFingerprint(appContext)
+            }.getOrElse {
+                "DEV-" + java.util.UUID.randomUUID().toString().replace("-", "").take(24).uppercase()
+            }
+        )
     )
     val dialogState: StateFlow<TermHostDialogUiState> = _dialogState.asStateFlow()
 
