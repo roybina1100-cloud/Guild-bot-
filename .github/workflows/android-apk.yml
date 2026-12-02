@@ -40,8 +40,12 @@ jobs:
 
       - name: Prepare .env and signing keystore
         run: |
-          if [ ! -f .env ] && [ -f .env.example ]; then
-            cp .env.example .env
+          if [ ! -f .env ]; then
+            if [ -f .env.example ]; then
+              cp .env.example .env
+            else
+              touch .env
+            fi
           fi
           if [ ! -f debug.keystore ] && [ -f debug.keystore.base64 ]; then
             base64 -d debug.keystore.base64 > debug.keystore
@@ -61,7 +65,7 @@ jobs:
       - name: Build Universal Debug APK
         run: |
           GRADLE_ARGS=(:app:assembleDebug --no-daemon --stacktrace --no-configuration-cache "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8")
-          if [ -f ./gradlew ]; then
+          if [ -f ./gradlew ] && [ -f gradle/wrapper/gradle-wrapper.jar ]; then
             chmod +x ./gradlew
             ./gradlew "${GRADLE_ARGS[@]}"
           else
