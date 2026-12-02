@@ -70,11 +70,6 @@ import com.example.ui.theme.TermHostPalette
 @Composable
 fun AdminPanelScreen(
     viewModel: AdminViewModel,
-    userEmail: String?,
-    isAuthBusy: Boolean = false,
-    authError: String? = null,
-    onSignInAdminClick: () -> Unit = {},
-    onSignOutAdminClick: () -> Unit = {},
     onBack: () -> Unit
 ) {
     BackHandler { onBack() }
@@ -143,81 +138,12 @@ fun AdminPanelScreen(
                         maxLines = 1
                     )
                     Text(
-                        text = userEmail ?: stringResource(R.string.admin_guest_session),
+                        text = stringResource(R.string.admin_cloud_active),
                         style = MaterialTheme.typography.labelSmall,
-                        color = TermHostPalette.TextSecondary,
+                        color = TermHostPalette.NeonGreen,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
-                }
-
-                if (!userEmail.isNullOrBlank()) {
-                    OutlinedButton(
-                        onClick = onSignOutAdminClick,
-                        modifier = Modifier
-                            .height(40.dp)
-                            .padding(end = 4.dp)
-                    ) {
-                        Text(
-                            text = stringResource(R.string.admin_disconnect),
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TermHostPalette.NeonRed
-                        )
-                    }
-                }
-            }
-
-            if (!uiState.isCheckingPermission && !uiState.hasCloudAdminPermission) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(TermHostPalette.PillAmberFill)
-                        .border(1.dp, TermHostPalette.NeonAmber, RoundedCornerShape(14.dp))
-                        .padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text(
-                        text = if (userEmail.isNullOrBlank()) {
-                            stringResource(R.string.admin_connect_prompt)
-                        } else {
-                            "Cloud admin permission denied for $userEmail. Connect verified admin Google account to write Firestore keys/config."
-                        },
-                        style = MaterialTheme.typography.labelMedium,
-                        color = TermHostPalette.NeonAmber
-                    )
-                    if (!authError.isNullOrBlank()) {
-                        Text(
-                            text = authError,
-                            style = MaterialTheme.typography.labelSmall,
-                            color = TermHostPalette.NeonRed
-                        )
-                    }
-                    Button(
-                        onClick = onSignInAdminClick,
-                        enabled = !isAuthBusy,
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = TermHostPalette.NeonAmber,
-                            contentColor = TermHostPalette.BgDeep
-                        ),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(48.dp)
-                            .testTag("admin_google_sign_in_button")
-                    ) {
-                        if (isAuthBusy) {
-                            CircularProgressIndicator(
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.dp,
-                                color = TermHostPalette.BgDeep
-                            )
-                        } else {
-                            Text(
-                                text = stringResource(R.string.admin_connect_google_btn),
-                                fontWeight = FontWeight.Bold
-                            )
-                        }
-                    }
                 }
             }
 
@@ -330,14 +256,8 @@ fun AdminPanelScreen(
                         }
 
                         Button(
-                            onClick = {
-                                if (uiState.hasCloudAdminPermission) {
-                                    viewModel.generateKey()
-                                } else {
-                                    onSignInAdminClick()
-                                }
-                            },
-                            enabled = !uiState.isGeneratingKey && !isAuthBusy,
+                            onClick = { viewModel.generateKey() },
+                            enabled = !uiState.isGeneratingKey,
                             shape = RoundedCornerShape(20.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = TermHostPalette.NeonCyan,
@@ -352,11 +272,7 @@ fun AdminPanelScreen(
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = TermHostPalette.BgDeep)
                             } else {
                                 Text(
-                                    text = if (uiState.hasCloudAdminPermission) {
-                                        stringResource(R.string.admin_generate_btn)
-                                    } else {
-                                        "CONNECT ADMIN ACCOUNT TO GENERATE"
-                                    },
+                                    text = stringResource(R.string.admin_generate_btn),
                                     fontWeight = FontWeight.Bold
                                 )
                             }
@@ -456,14 +372,8 @@ fun AdminPanelScreen(
                         )
 
                         Button(
-                            onClick = {
-                                if (uiState.hasCloudAdminPermission) {
-                                    viewModel.saveMaintenanceConfig()
-                                } else {
-                                    onSignInAdminClick()
-                                }
-                            },
-                            enabled = !uiState.isSavingMaintenance && !isAuthBusy,
+                            onClick = { viewModel.saveMaintenanceConfig() },
+                            enabled = !uiState.isSavingMaintenance,
                             shape = RoundedCornerShape(20.dp),
                             colors = ButtonDefaults.buttonColors(
                                 containerColor = TermHostPalette.NeonAmber,
@@ -478,11 +388,7 @@ fun AdminPanelScreen(
                                 CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = TermHostPalette.BgDeep)
                             } else {
                                 Text(
-                                    text = if (uiState.hasCloudAdminPermission) {
-                                        stringResource(R.string.admin_save_maint)
-                                    } else {
-                                        "CONNECT ADMIN ACCOUNT TO SAVE"
-                                    },
+                                    text = stringResource(R.string.admin_save_maint),
                                     fontWeight = FontWeight.Bold
                                 )
                             }

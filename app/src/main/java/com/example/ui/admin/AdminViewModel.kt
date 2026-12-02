@@ -23,8 +23,6 @@ enum class DurationUnit(val label: String, val multiplierMinutes: Long) {
 }
 
 data class AdminPanelUiState(
-    val hasCloudAdminPermission: Boolean = false,
-    val isCheckingPermission: Boolean = true,
     val maxDevicesText: String = "1",
     val durationText: String = "60",
     val durationUnit: DurationUnit = DurationUnit.MINUTES,
@@ -39,22 +37,12 @@ data class AdminPanelUiState(
 )
 
 class AdminViewModel(
-    private val adminUid: String,
-    private val adminEmail: String?,
-    private val emailVerified: Boolean,
     private val licenseRepo: FirebaseLicenseRepository
 ) : ViewModel() {
 
-    private val isBootstrap = adminUid.isNotBlank() &&
-        licenseRepo.isBootstrapAdminEmail(adminEmail, emailVerified)
-
     val keysState: StateFlow<UiState<List<LicenseKeyDoc>>> =
-        if (adminUid.isNotBlank()) {
-            licenseRepo.observeLicenseKeys(isBootstrap, adminUid)
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Loading)
-        } else {
-            MutableStateFlow<UiState<List<LicenseKeyDoc>>>(UiState.Success(emptyList())).asStateFlow()
-        }
+        licenseRepo.observeLicenseKeys()
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), UiState.Loading)
 
     private val _uiState = MutableStateFlow(AdminPanelUiState())
     val uiState: StateFlow<AdminPanelUiState> = _uiState.asStateFlow()
@@ -62,24 +50,6 @@ class AdminViewModel(
     private var maintInitialized = false
 
     init {
-        viewModelScope.launch {
-            if (adminUid.isBlank()) {
-                _uiState.update {
-                    it.copy(
-                        hasCloudAdminPermission = false,
-                        isCheckingPermission = false
-                    )
-                }
-            } else {
-                val allowed = licenseRepo.checkFirestoreAdminAccess(adminUid, adminEmail, emailVerified)
-                _uiState.update {
-                    it.copy(
-                        hasCloudAdminPermission = allowed,
-                        isCheckingPermission = false
-                    )
-                }
-            }
-        }
         viewModelScope.launch {
             licenseRepo.observeAppConfig().collect { cfg: AppConfigDoc ->
                 if (!maintInitialized) {
@@ -126,26 +96,7 @@ class AdminViewModel(
         _uiState.update { it.copy(feedbackMessage = null) }
     }
 
-    private fun requireCloudAdminReady(): Boolean {
-        val cur = _uiState.value
-        if (adminUid.isBlank() || !cur.hasCloudAdminPermission) {
-            _uiState.update {
-                it.copy(
-                    feedbackMessage = if (adminUid.isBlank()) {
-                        "Connect your Admin Google account above first before creating or modifying cloud keys."
-                    } else {
-                        "Cloud admin permission required ($adminEmail is not authorized)."
-                    },
-                    isFeedbackError = true
-                )
-            }
-            return false
-        }
-        return true
-    }
-
     fun generateKey() {
-        if (!requireCloudAdminReady()) return
         val cur = _uiState.value
         val devices = (cur.maxDevicesText.toIntOrNull() ?: 1).coerceIn(1, 1000)
         val rawDur = (cur.durationText.toLongOrNull() ?: 1L).coerceAtLeast(1L)
@@ -154,7 +105,6 @@ class AdminViewModel(
         viewModelScope.launch {
             _uiState.update { it.copy(isGeneratingKey = true, feedbackMessage = null) }
             val result = licenseRepo.createLicenseKey(
-                adminUid = adminUid,
                 maxDevices = devices,
                 durationMinutes = totalMinutes
             )
@@ -183,7 +133,6 @@ class AdminViewModel(
     }
 
     fun toggleRevokeKey(keyCode: String, currentlyRevoked: Boolean) {
-        if (!requireCloudAdminReady()) return
         viewModelScope.launch {
             val res = licenseRepo.toggleRevokeKey(keyCode, !currentlyRevoked)
             res.onFailure { err ->
@@ -198,7 +147,6 @@ class AdminViewModel(
     }
 
     fun deleteKey(keyCode: String) {
-        if (!requireCloudAdminReady()) return
         viewModelScope.launch {
             val res = licenseRepo.deleteLicenseKey(keyCode)
             res.onSuccess {
@@ -220,14 +168,12 @@ class AdminViewModel(
     }
 
     fun saveMaintenanceConfig() {
-        if (!requireCloudAdminReady()) return
         val cur = _uiState.value
         val msg = cur.maintenanceMessage.ifBlank { "System maintenance in progress. Join Telegram for updates." }
         val tg = cur.telegramUrl.ifBlank { "https://t.me/srgamerpro" }
         viewModelScope.launch {
             _uiState.update { it.copy(isSavingMaintenance = true, feedbackMessage = null) }
             val res = licenseRepo.updateAppConfig(
-                adminUid = adminUid,
                 maintenanceEnabled = cur.maintenanceEnabled,
                 maintenanceMessage = msg,
                 telegramUrl = tg
@@ -256,17 +202,11 @@ class AdminViewModel(
     }
 
     class Factory(
-        private val context: Context,
-        private val adminUid: String,
-        private val adminEmail: String?,
-        private val emailVerified: Boolean
+        private val context: Context
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
             return AdminViewModel(
-                adminUid = adminUid,
-                adminEmail = adminEmail,
-                emailVerified = emailVerified,
                 licenseRepo = FirebaseLicenseRepository(context.applicationContext)
             ) as T
         }

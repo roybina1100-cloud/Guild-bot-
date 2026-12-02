@@ -58,10 +58,7 @@
     <string name="settings_save">SAVE SETTINGS</string>
 
     <string name="admin_title">SR ADMIN CONTROL</string>
-    <string name="admin_guest_session">Guest Mode (Read-Only)</string>
-    <string name="admin_disconnect">DISCONNECT</string>
-    <string name="admin_connect_prompt">Sign in with your verified Admin Google account to create/manage license keys and maintenance mode in Firebase.</string>
-    <string name="admin_connect_google_btn">Connect Admin Google Account</string>
+    <string name="admin_cloud_active">Encrypted Cloud Sync Active</string>
     <string name="admin_key_gen_title">GENERATE LICENSE KEY</string>
     <string name="admin_max_devices">Max Devices (1–1000)</string>
     <string name="admin_duration_value">Duration</string>

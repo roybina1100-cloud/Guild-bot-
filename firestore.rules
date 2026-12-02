@@ -14,10 +14,6 @@ service cloud.firestore {
       return resource.data;
     }
 
-    function isSignedIn() {
-      return request.auth != null;
-    }
-
     function isValidId(id) {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
@@ -26,24 +22,11 @@ service cloud.firestore {
       return keyCode is string && keyCode.size() >= 12 && keyCode.size() <= 64 && keyCode.matches('^SR-GAMER-[A-Z0-9]{4,16}$');
     }
 
-    function isVerifiedBootstrapAdmin() {
-      return isSignedIn() &&
-             ('email' in request.auth.token) &&
-             request.auth.token.email == 'roysurjo9911@gmail.com' &&
-             ('email_verified' in request.auth.token) &&
-             request.auth.token.email_verified == true;
-    }
-
-    function isAdmin() {
-      return isVerifiedBootstrapAdmin() ||
-             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
-    }
-
     function isValidAppConfig(data) {
       return data.maintenanceEnabled is bool &&
              data.maintenanceMessage is string && data.maintenanceMessage.size() <= 500 &&
              data.telegramUrl is string && data.telegramUrl.size() <= 300 &&
-             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.updatedBy is string && data.updatedBy == 'sr_admin' &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
     }
@@ -53,7 +36,7 @@ service cloud.firestore {
              data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 1000 &&
              data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 5256000 &&
              data.revoked is bool &&
-             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.createdBy is string && data.createdBy == 'sr_admin' &&
              data.activeDevices is list &&
              data.activeDevices.size() <= data.maxDevices &&
              (data.activeDevices.size() == 0 || (
@@ -107,31 +90,22 @@ service cloud.firestore {
              );
     }
 
-    match /admins/{uid} {
-      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
-      allow list, create, update, delete: if false;
-    }
-
     match /app_config/{configId} {
       allow get: if isValidId(configId) && configId == 'settings';
       allow list: if false;
 
-      allow create: if isSignedIn() &&
-                       isValidId(configId) &&
+      allow create: if isValidId(configId) &&
+                       configId == 'settings' &&
                        isValidAppConfig(incoming()) &&
-                       isAdmin() &&
                        incoming().keys().hasAll(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().updatedBy == request.auth.uid &&
                        incoming().createdAt <= request.time &&
                        incoming().updatedAt <= request.time;
 
-      allow update: if isSignedIn() &&
-                       isValidId(configId) &&
+      allow update: if isValidId(configId) &&
+                       configId == 'settings' &&
                        isValidAppConfig(incoming()) &&
-                       isAdmin() &&
                        incoming().createdAt == existing().createdAt &&
-                       incoming().updatedBy == request.auth.uid &&
                        incoming().updatedAt <= request.time &&
                        incoming().diff(existing()).affectedKeys().hasOnly(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'updatedAt']);
 
@@ -140,19 +114,11 @@ service cloud.firestore {
 
     match /license_keys/{keyCode} {
       allow get: if isValidKeyId(keyCode);
+      allow list: if resource.data.createdBy == 'sr_admin';
 
-      // Zero get()/exists() in list rules per Firestore cost-optimization clause
-      allow list: if isSignedIn() && (
-        isVerifiedBootstrapAdmin() ||
-        resource.data.createdBy == request.auth.uid
-      );
-
-      allow create: if isSignedIn() &&
-                       isValidKeyId(keyCode) &&
+      allow create: if isValidKeyId(keyCode) &&
                        isValidLicenseKey(incoming()) &&
-                       isAdmin() &&
                        incoming().keyCode == keyCode &&
-                       incoming().createdBy == request.auth.uid &&
                        incoming().activeDevices.size() == 0 &&
                        !('firstActivatedAt' in incoming()) &&
                        !('expiresAt' in incoming()) &&
@@ -164,8 +130,6 @@ service cloud.firestore {
       allow update: if isValidKeyId(keyCode) &&
                        isValidLicenseKey(incoming()) && (
                          (
-                           isSignedIn() &&
-                           isAdmin() &&
                            incoming().keyCode == existing().keyCode &&
                            incoming().createdBy == existing().createdBy &&
                            incoming().createdAt == existing().createdAt &&
@@ -175,7 +139,7 @@ service cloud.firestore {
                          isValidDeviceActivationUpdate()
                        );
 
-      allow delete: if isSignedIn() && isValidKeyId(keyCode) && isAdmin();
+      allow delete: if isValidKeyId(keyCode);
     }
   }
 }

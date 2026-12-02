@@ -94,9 +94,7 @@ import com.example.ui.theme.TermHostPalette
 @Composable
 fun TermHostScreen(
     viewModel: TermHostViewModel,
-    userEmail: String?,
-    onOpenAdminPanel: () -> Unit,
-    onSignOut: () -> Unit
+    onOpenAdminPanel: () -> Unit
 ) {
     val consoleState by viewModel.consoleState.collectAsStateWithLifecycle()
     val appConfig by viewModel.appConfig.collectAsStateWithLifecycle()
@@ -225,7 +223,6 @@ fun TermHostScreen(
         SettingsDialog(
             initialRegion = licenseState.region,
             initialClanId = licenseState.clanId,
-            userEmail = userEmail,
             licenseState = licenseState,
             deviceId = dialogState.deviceId,
             onDismiss = { viewModel.dismissSettingsDialog() },
@@ -233,10 +230,6 @@ fun TermHostScreen(
             onOpenKeyUnlock = {
                 viewModel.dismissSettingsDialog()
                 viewModel.openKeyDialog()
-            },
-            onSignOut = {
-                viewModel.dismissSettingsDialog()
-                onSignOut()
             }
         )
     }
@@ -932,13 +925,11 @@ private fun HudStatChip(
 private fun SettingsDialog(
     initialRegion: String,
     initialClanId: String,
-    userEmail: String?,
     licenseState: CachedLicenseState,
     deviceId: String,
     onDismiss: () -> Unit,
     onSave: (String, String) -> Unit,
-    onOpenKeyUnlock: () -> Unit,
-    onSignOut: () -> Unit
+    onOpenKeyUnlock: () -> Unit
 ) {
     var selectedRegion by remember { mutableStateOf(initialRegion) }
     var clanInput by remember { mutableStateOf(initialClanId) }
@@ -988,11 +979,7 @@ private fun SettingsDialog(
                 HorizontalDivider(color = TermHostPalette.BorderSubtle)
 
                 Text(
-                    text = if (userEmail.isNullOrBlank()) {
-                        "${stringResource(R.string.settings_account)}: ${stringResource(R.string.settings_guest_mode)}"
-                    } else {
-                        "${stringResource(R.string.settings_account)}: $userEmail"
-                    },
+                    text = "${stringResource(R.string.settings_account)}: ${stringResource(R.string.settings_guest_mode)}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TermHostPalette.TextSecondary
                 )
@@ -1006,26 +993,13 @@ private fun SettingsDialog(
                     color = if (licenseState.isLocallyActive) TermHostPalette.NeonGreen else TermHostPalette.NeonAmber
                 )
 
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedButton(
-                        onClick = onOpenKeyUnlock,
-                        modifier = Modifier
-                            .weight(1f)
-                            .height(48.dp)
-                    ) {
-                        Text("Key Unlock", style = MaterialTheme.typography.labelSmall, color = TermHostPalette.NeonCyan)
-                    }
-                    if (!userEmail.isNullOrBlank()) {
-                        OutlinedButton(
-                            onClick = onSignOut,
-                            modifier = Modifier
-                                .weight(1f)
-                                .height(48.dp)
-                                .testTag("sign_out_button")
-                        ) {
-                            Text(stringResource(R.string.settings_sign_out), style = MaterialTheme.typography.labelSmall, color = TermHostPalette.NeonRed)
-                        }
-                    }
+                OutlinedButton(
+                    onClick = onOpenKeyUnlock,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(48.dp)
+                ) {
+                    Text("Key Unlock", style = MaterialTheme.typography.labelSmall, color = TermHostPalette.NeonCyan)
                 }
             }
         },
