@@ -83,7 +83,13 @@ class TermHostService : Service() {
         } else {
             0
         }
-        ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotif, fgsType)
+        val startedForeground = runCatching {
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotif, fgsType)
+        }.isSuccess
+        if (!startedForeground) {
+            stopSelf()
+            return START_NOT_STICKY
+        }
         acquireWakeLock()
 
         if (observerJob == null) {
@@ -168,7 +174,7 @@ class TermHostService : Service() {
         )
 
         return NotificationCompat.Builder(this, CHANNEL_ID)
-            .setSmallIcon(R.mipmap.ic_launcher)
+            .setSmallIcon(R.drawable.ic_notif_terminal)
             .setContentTitle(getString(R.string.app_name))
             .setContentText("$statusText | Glory: $glory | Matches: $matches")
             .setCategory(NotificationCompat.CATEGORY_SERVICE)

@@ -2,13 +2,7 @@ name: Build & Publish SR TermHost APK
 
 on:
   push:
-    branches:
-      - "**"
-    tags:
-      - "v*"
   pull_request:
-    branches:
-      - "**"
   workflow_dispatch:
 
 permissions:
@@ -32,11 +26,16 @@ jobs:
       - name: Set up Android SDK
         uses: android-actions/setup-android@v3
 
-      - name: Accept Android SDK licenses
+      - name: Install Android 36.1 SDK & accept licenses
         run: |
           SDK_DIR="${ANDROID_HOME:-$ANDROID_SDK_ROOT}"
-          if [ -x "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" ]; then
-            yes | "$SDK_DIR/cmdline-tools/latest/bin/sdkmanager" --licenses > /dev/null 2>&1 || true
+          SDKMANAGER="$SDK_DIR/cmdline-tools/latest/bin/sdkmanager"
+          if [ ! -x "$SDKMANAGER" ]; then
+            SDKMANAGER=$(find "$SDK_DIR" -name sdkmanager -type f 2>/dev/null | head -n 1 || true)
+          fi
+          if [ -n "$SDKMANAGER" ] && [ -x "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" --licenses > /dev/null 2>&1 || true
+            "$SDKMANAGER" --install "platform-tools" "build-tools;36.0.0" "platforms;android-36" "platforms;android-36.1" || true
           fi
 
       - name: Prepare .env and signing keystore
@@ -59,8 +58,15 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
-      - name: Build Debug APK
-        run: gradle :app:assembleDebug --no-daemon --stacktrace
+      - name: Build Universal Debug APK
+        run: |
+          GRADLE_ARGS=(:app:assembleDebug --no-daemon --stacktrace --no-configuration-cache "-Dorg.gradle.jvmargs=-Xmx3g -XX:MaxMetaspaceSize=1g -Dfile.encoding=UTF-8")
+          if [ -f ./gradlew ]; then
+            chmod +x ./gradlew
+            ./gradlew "${GRADLE_ARGS[@]}"
+          else
+            gradle "${GRADLE_ARGS[@]}"
+          fi
 
       - name: Locate built APK
         id: apk
@@ -81,8 +87,8 @@ jobs:
           path: ${{ steps.apk.outputs.path }}
           retention-days: 30
 
-      - name: Publish GitHub Release on main/master/tag push
-        if: github.event_name == 'push' && (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/master' || startsWith(github.ref, 'refs/tags/v'))
+      - name: Publish GitHub Release on push
+        if: github.event_name == 'push'
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
