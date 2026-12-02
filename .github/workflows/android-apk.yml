@@ -91,7 +91,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: SR-TermHost-APK
-          path: ${{ steps.apk.outputs.path }}
+          path: "${{ steps.apk.outputs.path }}"
           retention-days: 30
 
       - name: Publish GitHub Release on push
@@ -99,12 +99,12 @@ jobs:
         continue-on-error: true
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('build-{0}', github.run_number) }}
-          name: SR TermHost APK (${{ startsWith(github.ref, 'refs/tags/') && github.ref_name || format('Build #{0}', github.run_number) }})
+          tag_name: "${{ github.ref_type == 'tag' && github.ref_name || format('build-{0}', github.run_number) }}"
+          name: "SR TermHost APK Build ${{ github.run_number }}"
           body: |
             Automatic build of SR TermHost (Android 7.0 - Android 17 compatible).
             - Guest Mode enabled (no sign-up required)
-            - Accountless Admin Panel & Universal APK ready for direct installation
-          files: ${{ steps.apk.outputs.path }}
+            - Accountless Admin Panel and Universal APK ready for direct installation
+          files: "${{ steps.apk.outputs.path }}"
           prerelease: false
           generate_release_notes: false
