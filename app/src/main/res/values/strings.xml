@@ -1,0 +1,78 @@
+<resources>
+    <string name="app_name">SR TermHost</string>
+    <string name="app_subtitle">BR Rank Glory Host • OB55</string>
+    <string name="notification_channel_name">SR TermHost Engine</string>
+    <string name="notification_channel_desc">Keeps SR TermHost bot squads and UDP match sessions active 24/7</string>
+
+    <string name="header_title">SR TERMHOST</string>
+    <string name="console_title">LIVE CONSOLE</string>
+    <string name="sandbox_prefix">SANDBOX:</string>
+    <string name="footer_brand">SR • AI-24/7</string>
+    <string name="hud_label">HUD</string>
+
+    <string name="key_locked">KEY LOCKED</string>
+    <string name="key_active">KEY ACTIVE</string>
+
+    <string name="action_start">START</string>
+    <string name="action_stop">STOP</string>
+    <string name="action_restart">RESTART</string>
+    <string name="cmd_placeholder">Enter Termux command…</string>
+
+    <string name="cd_terminal_badge">Terminal icon</string>
+    <string name="cd_settings">Open settings</string>
+    <string name="cd_lock_status">License key lock status</string>
+    <string name="cd_send_command">Send command</string>
+    <string name="cd_back">Navigate back</string>
+    <string name="cd_copy_key">Copy key</string>
+    <string name="cd_delete_key">Delete key</string>
+
+    <string name="auth_title">SR TERMHOST ACCESS</string>
+    <string name="auth_subtitle">Sign in with Google to synchronize your device license and cloud maintenance status.</string>
+    <string name="auth_google_btn">Sign in with Google</string>
+    <string name="auth_signing_in">Authenticating…</string>
+
+    <string name="key_dialog_title">LICENSE KEY UNLOCK</string>
+    <string name="key_dialog_desc">Enter your active license key to unlock 24/7 host execution on this device.</string>
+    <string name="key_dialog_hint">SR-GAMER-XXXXXXXX</string>
+    <string name="key_dialog_unlock">VERIFY &amp; UNLOCK</string>
+    <string name="key_dialog_cancel">CANCEL</string>
+    <string name="key_dialog_device_id">Device ID:</string>
+
+    <string name="maint_dialog_title">MAINTENANCE MODE</string>
+    <string name="maint_dialog_telegram">OPEN TELEGRAM</string>
+    <string name="maint_dialog_close">CLOSE</string>
+
+    <string name="hud_title">LIVE ENGINE HUD</string>
+    <string name="hud_glory">Total Glory</string>
+    <string name="hud_matches_done">Matches Done</string>
+    <string name="hud_live_udp">Live UDP</string>
+    <string name="hud_squads">Active Squads</string>
+    <string name="hud_no_workers">No active bot workers yet. Tap START to launch.</string>
+
+    <string name="settings_title">TERMHOST SETTINGS</string>
+    <string name="settings_region">Target Region</string>
+    <string name="settings_clan">Default Guild / Clan ID (Optional)</string>
+    <string name="settings_account">Session Mode</string>
+    <string name="settings_guest_mode">Guest Mode (No Sign-Up Required)</string>
+    <string name="settings_sign_out">SIGN OUT</string>
+    <string name="settings_save">SAVE SETTINGS</string>
+
+    <string name="admin_title">SR ADMIN CONTROL</string>
+    <string name="admin_guest_session">Guest Mode (Read-Only)</string>
+    <string name="admin_disconnect">DISCONNECT</string>
+    <string name="admin_connect_prompt">Sign in with your verified Admin Google account to create/manage license keys and maintenance mode in Firebase.</string>
+    <string name="admin_connect_google_btn">Connect Admin Google Account</string>
+    <string name="admin_key_gen_title">GENERATE LICENSE KEY</string>
+    <string name="admin_max_devices">Max Devices (1–1000)</string>
+    <string name="admin_duration_value">Duration</string>
+    <string name="admin_generate_btn">GENERATE SR-GAMER KEY</string>
+    <string name="admin_maint_title">MAINTENANCE &amp; TELEGRAM</string>
+    <string name="admin_maint_toggle">Enable Maintenance Mode</string>
+    <string name="admin_maint_msg">Maintenance Notice</string>
+    <string name="admin_maint_tg">Telegram Channel / Link</string>
+    <string name="admin_save_maint">SAVE MAINTENANCE CONFIG</string>
+    <string name="admin_keys_list_title">ISSUED LICENSE KEYS</string>
+    <string name="admin_no_keys">No license keys generated yet.</string>
+    <string name="admin_revoke">REVOKE</string>
+    <string name="admin_restore">RESTORE</string>
+</resources>

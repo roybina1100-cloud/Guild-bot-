@@ -1,0 +1,181 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidKeyId(keyCode) {
+      return keyCode is string && keyCode.size() >= 12 && keyCode.size() <= 64 && keyCode.matches('^SR-GAMER-[A-Z0-9]{4,16}$');
+    }
+
+    function isVerifiedBootstrapAdmin() {
+      return isSignedIn() &&
+             ('email' in request.auth.token) &&
+             request.auth.token.email == 'roysurjo9911@gmail.com' &&
+             ('email_verified' in request.auth.token) &&
+             request.auth.token.email_verified == true;
+    }
+
+    function isAdmin() {
+      return isVerifiedBootstrapAdmin() ||
+             (isSignedIn() && exists(/databases/$(database)/documents/admins/$(request.auth.uid)));
+    }
+
+    function isValidAppConfig(data) {
+      return data.maintenanceEnabled is bool &&
+             data.maintenanceMessage is string && data.maintenanceMessage.size() <= 500 &&
+             data.telegramUrl is string && data.telegramUrl.size() <= 300 &&
+             data.updatedBy is string && data.updatedBy.size() >= 1 && data.updatedBy.size() <= 128 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidLicenseKey(data) {
+      return isValidKeyId(data.keyCode) &&
+             data.maxDevices is int && data.maxDevices >= 1 && data.maxDevices <= 1000 &&
+             data.durationMinutes is int && data.durationMinutes >= 1 && data.durationMinutes <= 5256000 &&
+             data.revoked is bool &&
+             data.createdBy is string && data.createdBy.size() >= 1 && data.createdBy.size() <= 128 &&
+             data.activeDevices is list &&
+             data.activeDevices.size() <= data.maxDevices &&
+             (data.activeDevices.size() == 0 || (
+               data.activeDevices[0] is string &&
+               data.activeDevices[0].size() >= 4 &&
+               data.activeDevices[0].size() <= 128
+             )) &&
+             (!('firstActivatedAt' in data) || (data.firstActivatedAt is timestamp && data.firstActivatedAt <= request.time)) &&
+             (!('expiresAt' in data) || data.expiresAt is timestamp) &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    function isValidDeviceActivationUpdate() {
+      return !existing().revoked &&
+             incoming().keyCode == existing().keyCode &&
+             incoming().maxDevices == existing().maxDevices &&
+             incoming().durationMinutes == existing().durationMinutes &&
+             incoming().revoked == existing().revoked &&
+             incoming().createdBy == existing().createdBy &&
+             incoming().createdAt == existing().createdAt &&
+             incoming().updatedAt is timestamp &&
+             incoming().updatedAt <= request.time &&
+             incoming().activeDevices.hasAll(existing().activeDevices) &&
+             incoming().activeDevices.size() <= existing().maxDevices &&
+             incoming().activeDevices.size() == existing().activeDevices.size() + 1 &&
+             incoming().activeDevices[existing().activeDevices.size()] is string &&
+             incoming().activeDevices[existing().activeDevices.size()].size() >= 4 &&
+             incoming().activeDevices[existing().activeDevices.size()].size() <= 128 &&
+             (
+               (
+                 !('firstActivatedAt' in existing()) &&
+                 incoming().diff(existing()).affectedKeys().hasOnly(['activeDevices', 'firstActivatedAt', 'expiresAt', 'updatedAt']) &&
+                 ('firstActivatedAt' in incoming()) &&
+                 incoming().firstActivatedAt is timestamp &&
+                 incoming().firstActivatedAt <= request.time &&
+                 ('expiresAt' in incoming()) &&
+                 incoming().expiresAt is timestamp &&
+                 incoming().expiresAt > request.time &&
+                 incoming().expiresAt <= request.time + duration.value(existing().durationMinutes * 60 + 300, 's')
+               ) ||
+               (
+                 ('firstActivatedAt' in existing()) &&
+                 ('expiresAt' in existing()) &&
+                 existing().expiresAt is timestamp &&
+                 existing().expiresAt > request.time &&
+                 incoming().diff(existing()).affectedKeys().hasOnly(['activeDevices', 'updatedAt']) &&
+                 incoming().firstActivatedAt == existing().firstActivatedAt &&
+                 incoming().expiresAt == existing().expiresAt
+               )
+             );
+    }
+
+    match /admins/{uid} {
+      allow get: if isSignedIn() && isValidId(uid) && request.auth.uid == uid;
+      allow list, create, update, delete: if false;
+    }
+
+    match /app_config/{configId} {
+      allow get: if isValidId(configId) && configId == 'settings';
+      allow list: if false;
+
+      allow create: if isSignedIn() &&
+                       isValidId(configId) &&
+                       isValidAppConfig(incoming()) &&
+                       isAdmin() &&
+                       incoming().keys().hasAll(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt <= request.time;
+
+      allow update: if isSignedIn() &&
+                       isValidId(configId) &&
+                       isValidAppConfig(incoming()) &&
+                       isAdmin() &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedBy == request.auth.uid &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'updatedAt']);
+
+      allow delete: if false;
+    }
+
+    match /license_keys/{keyCode} {
+      allow get: if isValidKeyId(keyCode);
+
+      // Zero get()/exists() in list rules per Firestore cost-optimization clause
+      allow list: if isSignedIn() && (
+        isVerifiedBootstrapAdmin() ||
+        resource.data.createdBy == request.auth.uid
+      );
+
+      allow create: if isSignedIn() &&
+                       isValidKeyId(keyCode) &&
+                       isValidLicenseKey(incoming()) &&
+                       isAdmin() &&
+                       incoming().keyCode == keyCode &&
+                       incoming().createdBy == request.auth.uid &&
+                       incoming().activeDevices.size() == 0 &&
+                       !('firstActivatedAt' in incoming()) &&
+                       !('expiresAt' in incoming()) &&
+                       incoming().keys().hasAll(['keyCode', 'maxDevices', 'durationMinutes', 'activeDevices', 'revoked', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['keyCode', 'maxDevices', 'durationMinutes', 'activeDevices', 'revoked', 'createdBy', 'createdAt', 'updatedAt']) &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt <= request.time;
+
+      allow update: if isValidKeyId(keyCode) &&
+                       isValidLicenseKey(incoming()) && (
+                         (
+                           isSignedIn() &&
+                           isAdmin() &&
+                           incoming().keyCode == existing().keyCode &&
+                           incoming().createdBy == existing().createdBy &&
+                           incoming().createdAt == existing().createdAt &&
+                           incoming().updatedAt <= request.time &&
+                           incoming().diff(existing()).affectedKeys().hasOnly(['maxDevices', 'durationMinutes', 'activeDevices', 'revoked', 'firstActivatedAt', 'expiresAt', 'updatedAt'])
+                         ) ||
+                         isValidDeviceActivationUpdate()
+                       );
+
+      allow delete: if isSignedIn() && isValidKeyId(keyCode) && isAdmin();
+    }
+  }
+}

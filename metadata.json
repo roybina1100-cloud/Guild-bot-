@@ -1,0 +1,6 @@
+{
+  "name": "SR TermHost",
+  "description": "SR TermHost dark neon terminal console and squad automation engine with cloud license key management.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,136 @@
+{
+  "entities": {
+    "AppConfig": {
+      "title": "AppConfig",
+      "description": "Global application maintenance mode and admin Telegram configuration.",
+      "type": "object",
+      "properties": {
+        "maintenanceEnabled": {
+          "type": "boolean",
+          "description": "Whether maintenance mode blocks user execution and opens the maintenance prompt."
+        },
+        "maintenanceMessage": {
+          "type": "string",
+          "description": "Message shown to users while maintenance mode is active."
+        },
+        "telegramUrl": {
+          "type": "string",
+          "description": "Admin Telegram channel or contact URL opened from the maintenance prompt."
+        },
+        "updatedBy": {
+          "type": "string",
+          "description": "UID of the admin who updated the config."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "maintenanceEnabled",
+        "maintenanceMessage",
+        "telegramUrl",
+        "updatedBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "LicenseKey": {
+      "title": "LicenseKey",
+      "description": "SR-GAMER license key with max device cap, custom duration in minutes, bound device list, and first-activation expiry.",
+      "type": "object",
+      "properties": {
+        "keyCode": {
+          "type": "string",
+          "description": "License key string matching SR-GAMER-<RANDOM>."
+        },
+        "maxDevices": {
+          "type": "integer",
+          "description": "Maximum distinct devices allowed to bind this key (1..1000)."
+        },
+        "durationMinutes": {
+          "type": "integer",
+          "description": "Validity duration in minutes starting on first device activation (minimum 1)."
+        },
+        "activeDevices": {
+          "type": "array",
+          "description": "Bounded list of device fingerprints currently bound to this license key."
+        },
+        "revoked": {
+          "type": "boolean",
+          "description": "Admin revocation flag."
+        },
+        "createdBy": {
+          "type": "string",
+          "description": "UID of the admin who generated this key."
+        },
+        "firstActivatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the first device activation."
+        },
+        "expiresAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Expiration timestamp calculated upon first device activation."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp written via FieldValue.serverTimestamp()."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp written via FieldValue.serverTimestamp()."
+        }
+      },
+      "required": [
+        "keyCode",
+        "maxDevices",
+        "durationMinutes",
+        "activeDevices",
+        "revoked",
+        "createdBy",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "AdminUser": {
+      "title": "AdminUser",
+      "description": "Allowlisted admin user UID document.",
+      "type": "object",
+      "properties": {
+        "uid": {
+          "type": "string",
+          "description": "Firebase Auth UID of the admin."
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified email of the admin."
+        }
+      },
+      "required": ["uid", "email"]
+    }
+  },
+  "firestore": {
+    "/app_config/{configId}": {
+      "schema": { "$ref": "#/entities/AppConfig" },
+      "description": "Global maintenance configuration document (settings)."
+    },
+    "/license_keys/{keyCode}": {
+      "schema": { "$ref": "#/entities/LicenseKey" },
+      "description": "Generated SR-GAMER license keys and their device bindings."
+    },
+    "/admins/{uid}": {
+      "schema": { "$ref": "#/entities/AdminUser" },
+      "description": "Read-only admin allowlist records."
+    }
+  }
+}
