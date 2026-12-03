@@ -22,7 +22,8 @@ data class CachedLicenseState(
     val activeDevices: Int = 0,
     val maxDevices: Int = 1,
     val region: String = "BD",
-    val clanId: String = ""
+    val clanId: String = "",
+    val localProxy: String = ""
 ) {
     val isLocallyActive: Boolean
         get() = keyCode.isNotBlank() && expiresAtMillis > System.currentTimeMillis()
@@ -39,6 +40,7 @@ class LocalPrefsRepository(private val context: Context) {
         val KEY_MAX_DEVICES = intPreferencesKey("active_key_max_devices")
         val REGION = stringPreferencesKey("selected_region")
         val CLAN_ID = stringPreferencesKey("saved_clan_id")
+        val LOCAL_PROXY = stringPreferencesKey("local_proxy")
     }
 
     val stateFlow: Flow<CachedLicenseState> = appContext.srTermHostDataStore.data.map { prefs ->
@@ -48,7 +50,8 @@ class LocalPrefsRepository(private val context: Context) {
             activeDevices = prefs[Keys.KEY_ACTIVE_DEVICES] ?: 0,
             maxDevices = prefs[Keys.KEY_MAX_DEVICES] ?: 1,
             region = prefs[Keys.REGION] ?: "BD",
-            clanId = prefs[Keys.CLAN_ID] ?: ""
+            clanId = prefs[Keys.CLAN_ID] ?: "",
+            localProxy = prefs[Keys.LOCAL_PROXY] ?: ""
         )
     }
 
@@ -87,6 +90,12 @@ class LocalPrefsRepository(private val context: Context) {
     suspend fun saveClanId(clanId: String) {
         appContext.srTermHostDataStore.edit { prefs ->
             prefs[Keys.CLAN_ID] = clanId.trim()
+        }
+    }
+
+    suspend fun saveLocalProxy(proxy: String) {
+        appContext.srTermHostDataStore.edit { prefs ->
+            prefs[Keys.LOCAL_PROXY] = proxy.trim().take(240)
         }
     }
 }

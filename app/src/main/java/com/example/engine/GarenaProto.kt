@@ -16,7 +16,8 @@ object GarenaProto {
     const val UNITY_VERSION = "2018.4.12f1"
     const val SKILL_HOMOR = 5506
     const val DEFAULT_BIO = "TELEGRAM @srgamerpro join for guild Glory"
-    const val DEFAULT_VERCFG_SIGN = "c8e41b7a93f02d56e1a94c7b8203f5d1"
+    const val DEFAULT_NICK_PREFIX = "SR"
+    const val DEFAULT_VERCFG_SIGN = "1.ca0297f5195a4bdf"
 
     const val HEX_KEY = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
     val AES_KEY: ByteArray = "Yg&tc%DEuh6%Zc^8".toByteArray(Charsets.US_ASCII)
@@ -29,7 +30,9 @@ object GarenaProto {
         0x37, 0x30, 0x30, 0x30, 0x30, 0x30, 0x32, 0x30
     )
 
-    val FIELD_102_BYTES: ByteArray = hexToBytes("4503454457550c0766")
+    val FIELD_102_BYTES: ByteArray by lazy {
+        createProto(mapOf(8 to 3602980918476556118L))
+    }
 
     val FIELD_22_BLOB: ByteArray = hexToBytes(
         "47475245010101006d020000b260ee08e1f86b4c57f9c70f86bba26ed5d1436bcf52e142db3249d905eded757764991ca31a8373cdd26eab" +

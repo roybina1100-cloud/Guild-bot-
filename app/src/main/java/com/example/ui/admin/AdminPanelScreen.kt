@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Key
+import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -389,6 +390,205 @@ fun AdminPanelScreen(
                             } else {
                                 Text(
                                     text = stringResource(R.string.admin_save_maint),
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                        }
+                    }
+                }
+
+                // 3. Online Engine & Proxy Sync Card
+                item {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(20.dp))
+                            .background(TermHostPalette.BgCard)
+                            .border(1.3.dp, TermHostPalette.NeonGreen, RoundedCornerShape(20.dp))
+                            .padding(16.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(Icons.Filled.Public, contentDescription = null, tint = TermHostPalette.NeonGreen)
+                            Text(
+                                text = stringResource(R.string.admin_engine_sync_title),
+                                style = MaterialTheme.typography.titleMedium,
+                                color = TermHostPalette.NeonGreen,
+                                modifier = Modifier.weight(1f),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = "v${uiState.configVersion}",
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = TermHostPalette.NeonCyan,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(50))
+                                    .background(TermHostPalette.PillCyanFill)
+                                    .border(1.dp, TermHostPalette.NeonCyan, RoundedCornerShape(50))
+                                    .padding(horizontal = 8.dp, vertical = 3.dp)
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.admin_proxy_list),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TermHostPalette.TextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = uiState.proxyEnabled,
+                                onCheckedChange = { viewModel.updateProxyEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = TermHostPalette.BgDeep,
+                                    checkedTrackColor = TermHostPalette.NeonGreen
+                                ),
+                                modifier = Modifier.testTag("admin_proxy_switch")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = uiState.proxyList,
+                            onValueChange = { viewModel.updateProxyList(it) },
+                            placeholder = { Text(stringResource(R.string.admin_proxy_hint)) },
+                            minLines = 2,
+                            maxLines = 4,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = TermHostPalette.NeonGreen,
+                                unfocusedBorderColor = TermHostPalette.BorderSubtle,
+                                focusedTextColor = TermHostPalette.TextPrimary,
+                                unfocusedTextColor = TermHostPalette.TextPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_proxy_list_input")
+                        )
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            OutlinedTextField(
+                                value = uiState.releaseVersion,
+                                onValueChange = { viewModel.updateReleaseVersion(it) },
+                                label = { Text(stringResource(R.string.admin_release_ver)) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = TermHostPalette.NeonGreen,
+                                    unfocusedBorderColor = TermHostPalette.BorderSubtle,
+                                    focusedTextColor = TermHostPalette.TextPrimary,
+                                    unfocusedTextColor = TermHostPalette.TextPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .testTag("admin_release_ver_input")
+                            )
+                            OutlinedTextField(
+                                value = uiState.gameVersion,
+                                onValueChange = { viewModel.updateGameVersion(it) },
+                                label = { Text(stringResource(R.string.admin_game_ver)) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = TermHostPalette.NeonGreen,
+                                    unfocusedBorderColor = TermHostPalette.BorderSubtle,
+                                    focusedTextColor = TermHostPalette.TextPrimary,
+                                    unfocusedTextColor = TermHostPalette.TextPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(1.2f)
+                                    .testTag("admin_game_ver_input")
+                            )
+                            OutlinedTextField(
+                                value = uiState.nickPrefix,
+                                onValueChange = { viewModel.updateNickPrefix(it) },
+                                label = { Text(stringResource(R.string.admin_nick_prefix)) },
+                                singleLine = true,
+                                colors = OutlinedTextFieldDefaults.colors(
+                                    focusedBorderColor = TermHostPalette.NeonGreen,
+                                    unfocusedBorderColor = TermHostPalette.BorderSubtle,
+                                    focusedTextColor = TermHostPalette.TextPrimary,
+                                    unfocusedTextColor = TermHostPalette.TextPrimary
+                                ),
+                                modifier = Modifier
+                                    .weight(0.9f)
+                                    .testTag("admin_nick_prefix_input")
+                            )
+                        }
+
+                        OutlinedTextField(
+                            value = uiState.loginUrl,
+                            onValueChange = { viewModel.updateLoginUrl(it) },
+                            label = { Text(stringResource(R.string.admin_login_url)) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = TermHostPalette.NeonGreen,
+                                unfocusedBorderColor = TermHostPalette.BorderSubtle,
+                                focusedTextColor = TermHostPalette.TextPrimary,
+                                unfocusedTextColor = TermHostPalette.TextPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_login_url_input")
+                        )
+
+                        OutlinedTextField(
+                            value = uiState.gopUrl,
+                            onValueChange = { viewModel.updateGopUrl(it) },
+                            label = { Text(stringResource(R.string.admin_gop_url)) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = TermHostPalette.NeonGreen,
+                                unfocusedBorderColor = TermHostPalette.BorderSubtle,
+                                focusedTextColor = TermHostPalette.TextPrimary,
+                                unfocusedTextColor = TermHostPalette.TextPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_gop_url_input")
+                        )
+
+                        OutlinedTextField(
+                            value = uiState.defaultBio,
+                            onValueChange = { viewModel.updateDefaultBio(it) },
+                            label = { Text(stringResource(R.string.admin_default_bio)) },
+                            singleLine = true,
+                            colors = OutlinedTextFieldDefaults.colors(
+                                focusedBorderColor = TermHostPalette.NeonGreen,
+                                unfocusedBorderColor = TermHostPalette.BorderSubtle,
+                                focusedTextColor = TermHostPalette.TextPrimary,
+                                unfocusedTextColor = TermHostPalette.TextPrimary
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .testTag("admin_default_bio_input")
+                        )
+
+                        Button(
+                            onClick = { viewModel.saveEngineSyncConfig() },
+                            enabled = !uiState.isSavingEngineSync,
+                            shape = RoundedCornerShape(20.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = TermHostPalette.NeonGreen,
+                                contentColor = TermHostPalette.BgDeep
+                            ),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("admin_save_engine_sync_button")
+                        ) {
+                            if (uiState.isSavingEngineSync) {
+                                CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = TermHostPalette.BgDeep)
+                            } else {
+                                Text(
+                                    text = stringResource(R.string.admin_save_engine_sync),
                                     fontWeight = FontWeight.Bold
                                 )
                             }

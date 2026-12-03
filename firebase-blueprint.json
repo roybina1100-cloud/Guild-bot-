@@ -2,7 +2,7 @@
   "entities": {
     "AppConfig": {
       "title": "AppConfig",
-      "description": "Global application maintenance mode and admin Telegram configuration.",
+      "description": "Global application maintenance mode, admin Telegram link, cloud proxy pool, and live engine configuration.",
       "type": "object",
       "properties": {
         "maintenanceEnabled": {
@@ -16,6 +16,42 @@
         "telegramUrl": {
           "type": "string",
           "description": "Admin Telegram channel or contact URL opened from the maintenance prompt."
+        },
+        "proxyEnabled": {
+          "type": "boolean",
+          "description": "Whether the admin cloud proxy pool is enabled for user clients."
+        },
+        "proxyList": {
+          "type": "string",
+          "description": "Newline-separated list of HTTP/SOCKS5 proxies pushed to clients."
+        },
+        "releaseVersion": {
+          "type": "string",
+          "description": "Target game release version header (e.g. OB55)."
+        },
+        "gameVersion": {
+          "type": "string",
+          "description": "Target game client version string (e.g. 1.132.21)."
+        },
+        "loginUrl": {
+          "type": "string",
+          "description": "Login server base URL override."
+        },
+        "gopUrl": {
+          "type": "string",
+          "description": "Guest OAuth base URL override."
+        },
+        "defaultBio": {
+          "type": "string",
+          "description": "Default social bio written to newly created guest accounts."
+        },
+        "nickPrefix": {
+          "type": "string",
+          "description": "Prefix used when generating new guest account nicknames."
+        },
+        "configVersion": {
+          "type": "integer",
+          "description": "Monotonic config version incremented on each admin push."
         },
         "updatedBy": {
           "type": "string",

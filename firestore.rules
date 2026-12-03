@@ -26,6 +26,15 @@ service cloud.firestore {
       return data.maintenanceEnabled is bool &&
              data.maintenanceMessage is string && data.maintenanceMessage.size() <= 500 &&
              data.telegramUrl is string && data.telegramUrl.size() <= 300 &&
+             (!('proxyEnabled' in data) || data.proxyEnabled is bool) &&
+             (!('proxyList' in data) || (data.proxyList is string && data.proxyList.size() <= 4000)) &&
+             (!('releaseVersion' in data) || (data.releaseVersion is string && data.releaseVersion.size() <= 32)) &&
+             (!('gameVersion' in data) || (data.gameVersion is string && data.gameVersion.size() <= 32)) &&
+             (!('loginUrl' in data) || (data.loginUrl is string && data.loginUrl.size() <= 200)) &&
+             (!('gopUrl' in data) || (data.gopUrl is string && data.gopUrl.size() <= 200)) &&
+             (!('defaultBio' in data) || (data.defaultBio is string && data.defaultBio.size() <= 160)) &&
+             (!('nickPrefix' in data) || (data.nickPrefix is string && data.nickPrefix.size() <= 8)) &&
+             (!('configVersion' in data) || (data.configVersion is int && data.configVersion >= 1)) &&
              data.updatedBy is string && data.updatedBy == 'sr_admin' &&
              data.createdAt is timestamp &&
              data.updatedAt is timestamp;
@@ -98,7 +107,12 @@ service cloud.firestore {
                        configId == 'settings' &&
                        isValidAppConfig(incoming()) &&
                        incoming().keys().hasAll(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'createdAt', 'updatedAt']) &&
-                       incoming().keys().hasOnly(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly([
+                         'maintenanceEnabled', 'maintenanceMessage', 'telegramUrl',
+                         'proxyEnabled', 'proxyList', 'releaseVersion', 'gameVersion',
+                         'loginUrl', 'gopUrl', 'defaultBio', 'nickPrefix', 'configVersion',
+                         'updatedBy', 'createdAt', 'updatedAt'
+                       ]) &&
                        incoming().createdAt <= request.time &&
                        incoming().updatedAt <= request.time;
 
@@ -107,7 +121,12 @@ service cloud.firestore {
                        isValidAppConfig(incoming()) &&
                        incoming().createdAt == existing().createdAt &&
                        incoming().updatedAt <= request.time &&
-                       incoming().diff(existing()).affectedKeys().hasOnly(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'updatedAt']);
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'maintenanceEnabled', 'maintenanceMessage', 'telegramUrl',
+                         'proxyEnabled', 'proxyList', 'releaseVersion', 'gameVersion',
+                         'loginUrl', 'gopUrl', 'defaultBio', 'nickPrefix', 'configVersion',
+                         'updatedBy', 'updatedAt'
+                       ]);
 
       allow delete: if false;
     }

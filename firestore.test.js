@@ -58,6 +58,15 @@ test("App config settings: accountless admin write/update succeeds; probing othe
       maintenanceEnabled: true,
       maintenanceMessage: "Maintenance active",
       telegramUrl: "https://t.me/srgamerpro",
+      proxyEnabled: true,
+      proxyList: "socks5://127.0.0.1:1080",
+      releaseVersion: "OB55",
+      gameVersion: "1.132.21",
+      loginUrl: "https://loginbp.ppmainecoonghj.com/",
+      gopUrl: "https://100067.connect.garena.com",
+      defaultBio: "SR Guild",
+      nickPrefix: "SR",
+      configVersion: 1,
       updatedBy: "sr_admin",
       createdAt: created,
       updatedAt: created,
@@ -69,8 +78,34 @@ test("App config settings: accountless admin write/update succeeds; probing othe
   await assertSucceeds(
     db.collection("app_config").doc("settings").update({
       maintenanceEnabled: false,
+      proxyEnabled: true,
+      proxyList: "http://user:pass@1.2.3.4:8080\nsocks5://5.6.7.8:1080",
+      configVersion: 2,
       updatedBy: "sr_admin",
       updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject invalid configVersion or oversized nickPrefix or ghost field
+  await assertFails(
+    db.collection("app_config").doc("settings").update({
+      configVersion: 0,
+      updatedBy: "sr_admin",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    db.collection("app_config").doc("settings").update({
+      nickPrefix: "TOOLONGPREFIX123",
+      updatedBy: "sr_admin",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    db.collection("app_config").doc("settings").update({
+      unknownField: "hack",
+      updatedBy: "sr_admin",
+      updatedAt: new Date(Date.now() - 500),
     })
   );
 });

@@ -223,10 +223,13 @@ fun TermHostScreen(
         SettingsDialog(
             initialRegion = licenseState.region,
             initialClanId = licenseState.clanId,
+            initialProxy = licenseState.localProxy,
+            proxyStatus = consoleState.proxyStatus,
+            cloudConfigVersion = consoleState.cloudConfigVersion,
             licenseState = licenseState,
             deviceId = dialogState.deviceId,
             onDismiss = { viewModel.dismissSettingsDialog() },
-            onSave = { reg, clan -> viewModel.saveSettings(reg, clan) },
+            onSave = { reg, clan, proxy -> viewModel.saveSettings(reg, clan, proxy) },
             onOpenKeyUnlock = {
                 viewModel.dismissSettingsDialog()
                 viewModel.openKeyDialog()
@@ -847,6 +850,11 @@ private fun HudOverlayDialog(
                     style = MaterialTheme.typography.labelSmall,
                     color = TermHostPalette.TextSecondary
                 )
+                Text(
+                    text = "Route: ${consoleState.proxyStatus}  •  Cloud Sync: v${consoleState.cloudConfigVersion}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TermHostPalette.NeonCyan
+                )
 
                 HorizontalDivider(color = TermHostPalette.BorderSubtle)
 
@@ -925,14 +933,18 @@ private fun HudStatChip(
 private fun SettingsDialog(
     initialRegion: String,
     initialClanId: String,
+    initialProxy: String,
+    proxyStatus: String,
+    cloudConfigVersion: Long,
     licenseState: CachedLicenseState,
     deviceId: String,
     onDismiss: () -> Unit,
-    onSave: (String, String) -> Unit,
+    onSave: (String, String, String) -> Unit,
     onOpenKeyUnlock: () -> Unit
 ) {
     var selectedRegion by remember { mutableStateOf(initialRegion) }
     var clanInput by remember { mutableStateOf(initialClanId) }
+    var proxyInput by remember { mutableStateOf(initialProxy) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -976,6 +988,29 @@ private fun SettingsDialog(
                     modifier = Modifier.fillMaxWidth()
                 )
 
+                OutlinedTextField(
+                    value = proxyInput,
+                    onValueChange = { v -> proxyInput = v.take(240) },
+                    label = { Text(stringResource(R.string.settings_proxy)) },
+                    placeholder = { Text(stringResource(R.string.settings_proxy_hint)) },
+                    singleLine = true,
+                    colors = OutlinedTextFieldDefaults.colors(
+                        focusedBorderColor = TermHostPalette.NeonGreen,
+                        unfocusedBorderColor = TermHostPalette.BorderSubtle,
+                        focusedTextColor = TermHostPalette.TextPrimary,
+                        unfocusedTextColor = TermHostPalette.TextPrimary
+                    ),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("settings_proxy_input")
+                )
+
+                Text(
+                    text = "Route: $proxyStatus • Cloud v$cloudConfigVersion",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TermHostPalette.NeonCyan
+                )
+
                 HorizontalDivider(color = TermHostPalette.BorderSubtle)
 
                 Text(
@@ -1005,7 +1040,7 @@ private fun SettingsDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(selectedRegion, clanInput) },
+                onClick = { onSave(selectedRegion, clanInput, proxyInput) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = TermHostPalette.NeonCyan,
                     contentColor = TermHostPalette.BgDeep

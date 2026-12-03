@@ -12,6 +12,8 @@ import com.example.data.LocalPrefsRepository
 import com.example.engine.BotRuntimeController
 import com.example.engine.ConsoleLogLevel
 import com.example.engine.ConsoleUiSnapshot
+import com.example.engine.EngineStatus
+import com.example.engine.ProxyParser
 import com.example.security.CryptoVault
 import com.example.service.TermHostService
 import kotlinx.coroutines.Dispatchers
@@ -65,8 +67,20 @@ class TermHostViewModel(
         viewModelScope.launch(Dispatchers.IO) {
             val cached = prefsRepo.getSnapshot()
             controller.setConfiguredRegionAndClan(cached.region, cached.clanId)
+            controller.applyLocalProxy(cached.localProxy)
             if (cached.keyCode.isNotBlank()) {
                 silentRevalidateCachedKey(cached.keyCode)
+            }
+        }
+        viewModelScope.launch {
+            appConfig.collect { cfg ->
+                controller.applyCloudConfig(cfg)
+                if (cfg.maintenanceEnabled && controller.state.value.engineStatus == EngineStatus.RUNNING) {
+                    controller.stopEngine(silent = true)
+                    TermHostService.stopService(appContext)
+                    _dialogState.update { it.copy(showMaintenanceDialog = true) }
+                    controller.appendLog("Maintenance mode enabled by admin — engine paused.", ConsoleLogLevel.WARNING)
+                }
             }
         }
     }
@@ -172,12 +186,23 @@ class TermHostViewModel(
             return
         }
         controller.handleCommandInput(clean)
-        // Persist quick region/clan wizard or console overrides
+        // Persist quick region/clan/proxy wizard or console overrides
         viewModelScope.launch {
             val snapshot = controller.state.value
             prefsRepo.saveRegion(snapshot.activeRegion)
             if (snapshot.activeClanId.isNotBlank()) {
                 prefsRepo.saveClanId(snapshot.activeClanId)
+            }
+            val lower = clean.lowercase()
+            when {
+                lower == "proxy off" || lower == "proxy direct" -> prefsRepo.saveLocalProxy("off")
+                lower == "proxy clear" || lower == "proxy auto" -> prefsRepo.saveLocalProxy("")
+                lower.startsWith("proxy ") && lower != "proxy status" -> {
+                    val arg = clean.substringAfter(" ").trim()
+                    if (ProxyParser.parsePool(arg).isNotEmpty()) {
+                        prefsRepo.saveLocalProxy(arg)
+                    }
+                }
             }
         }
     }
@@ -269,13 +294,19 @@ class TermHostViewModel(
         _dialogState.update { it.copy(showSettingsDialog = false) }
     }
 
-    fun saveSettings(region: String, clanId: String) {
+    fun saveSettings(region: String, clanId: String, localProxy: String) {
         viewModelScope.launch {
+            val cleanProxy = localProxy.trim()
             prefsRepo.saveRegion(region)
             prefsRepo.saveClanId(clanId)
+            prefsRepo.saveLocalProxy(cleanProxy)
             controller.setConfiguredRegionAndClan(region, clanId)
+            controller.applyLocalProxy(cleanProxy)
             _dialogState.update { it.copy(showSettingsDialog = false) }
-            controller.appendLog("Settings updated: Region=$region, Clan=${clanId.ifBlank { "SKIP" }}", ConsoleLogLevel.INFO)
+            controller.appendLog(
+                "Settings updated: Region=$region, Clan=${clanId.ifBlank { "SKIP" }}, Proxy=${controller.state.value.proxyStatus}",
+                ConsoleLogLevel.INFO
+            )
         }
     }
 

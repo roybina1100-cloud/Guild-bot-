@@ -231,14 +231,32 @@ class FirebaseLicenseRepository(private val db: FirebaseFirestore) {
     suspend fun updateAppConfig(
         maintenanceEnabled: Boolean,
         maintenanceMessage: String,
-        telegramUrl: String
-    ): Result<Unit> {
+        telegramUrl: String,
+        proxyEnabled: Boolean = false,
+        proxyList: String = "",
+        releaseVersion: String = "OB55",
+        gameVersion: String = "1.132.21",
+        loginUrl: String = "https://loginbp.ppmainecoonghj.com/",
+        gopUrl: String = "https://100067.connect.garena.com",
+        defaultBio: String = "TELEGRAM @srgamerpro join for guild Glory",
+        nickPrefix: String = "SR"
+    ): Result<Long> {
         val docRef = db.collection(APP_CONFIG_COLLECTION).document(APP_CONFIG_DOC)
         return try {
-            db.runTransaction { tx ->
+            val nextVersion = db.runTransaction { tx ->
                 val snap = tx.get(docRef)
                 val cleanMsg = maintenanceMessage.trim().take(500)
                 val cleanTg = telegramUrl.trim().take(300)
+                val cleanProxies = proxyList.trim().take(4000)
+                val cleanRel = releaseVersion.trim().ifBlank { "OB55" }.take(32)
+                val cleanGame = gameVersion.trim().ifBlank { "1.132.21" }.take(32)
+                val cleanLogin = loginUrl.trim().ifBlank { "https://loginbp.ppmainecoonghj.com/" }.take(200)
+                val cleanGop = gopUrl.trim().ifBlank { "https://100067.connect.garena.com" }.take(200)
+                val cleanBio = defaultBio.trim().ifBlank { "TELEGRAM @srgamerpro join for guild Glory" }.take(160)
+                val cleanPrefix = nickPrefix.trim().filter { it.isLetterOrDigit() }.ifBlank { "SR" }.take(8)
+                val prevVer = (snap.getLong("configVersion") ?: 0L).coerceAtLeast(0L)
+                val newVer = (prevVer + 1L).coerceAtLeast(1L)
+
                 if (!snap.exists()) {
                     tx.set(
                         docRef,
@@ -246,6 +264,15 @@ class FirebaseLicenseRepository(private val db: FirebaseFirestore) {
                             "maintenanceEnabled" to maintenanceEnabled,
                             "maintenanceMessage" to cleanMsg,
                             "telegramUrl" to cleanTg,
+                            "proxyEnabled" to proxyEnabled,
+                            "proxyList" to cleanProxies,
+                            "releaseVersion" to cleanRel,
+                            "gameVersion" to cleanGame,
+                            "loginUrl" to cleanLogin,
+                            "gopUrl" to cleanGop,
+                            "defaultBio" to cleanBio,
+                            "nickPrefix" to cleanPrefix,
+                            "configVersion" to newVer,
                             "updatedBy" to ADMIN_ACTOR,
                             "createdAt" to FieldValue.serverTimestamp(),
                             "updatedAt" to FieldValue.serverTimestamp()
@@ -258,13 +285,23 @@ class FirebaseLicenseRepository(private val db: FirebaseFirestore) {
                             "maintenanceEnabled" to maintenanceEnabled,
                             "maintenanceMessage" to cleanMsg,
                             "telegramUrl" to cleanTg,
+                            "proxyEnabled" to proxyEnabled,
+                            "proxyList" to cleanProxies,
+                            "releaseVersion" to cleanRel,
+                            "gameVersion" to cleanGame,
+                            "loginUrl" to cleanLogin,
+                            "gopUrl" to cleanGop,
+                            "defaultBio" to cleanBio,
+                            "nickPrefix" to cleanPrefix,
+                            "configVersion" to newVer,
                             "updatedBy" to ADMIN_ACTOR,
                             "updatedAt" to FieldValue.serverTimestamp()
                         )
                     )
                 }
+                newVer
             }.await()
-            Result.success(Unit)
+            Result.success(nextVersion)
         } catch (e: Exception) {
             ErrorHandling.handleFirestoreError(e, OperationType.WRITE, "$APP_CONFIG_COLLECTION/$APP_CONFIG_DOC")
             Result.failure(e)

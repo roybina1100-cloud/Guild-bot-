@@ -1,6 +1,7 @@
 package com.example.engine
 
 import android.content.Context
+import com.example.data.AppConfigDoc
 import com.example.security.CryptoVault
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -58,7 +59,8 @@ class BotRuntimeController private constructor(private val appContext: Context) 
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private val httpClient = GarenaHttpClient(appContext)
+    private val proxyManager = ProxyRotationManager()
+    private val httpClient = GarenaHttpClient(appContext, proxyManager)
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     private val _state = MutableStateFlow(ConsoleUiSnapshot())
@@ -73,6 +75,7 @@ class BotRuntimeController private constructor(private val appContext: Context) 
     private var selectedModeOption: Int = 3
     private var configuredRegion: String = "BD"
     private var configuredClanId: String = ""
+    @Volatile private var lastAppliedConfigVersion: Long = -1L
 
     private val workerSnapshots = ConcurrentHashMap<String, BotWorkerSnapshot>()
     private val activeUdpMatchesCounter = AtomicInteger(0)
@@ -119,11 +122,16 @@ class BotRuntimeController private constructor(private val appContext: Context) 
     init {
         val initialGlory = runCatching { CryptoVault.loadGloryCount(appContext) }.getOrDefault(0)
         val initialAccounts = loadVaultAccounts().size
+        httpClient.diagListener = { msg, isErr ->
+            appendLog("  ↳ $msg", if (isErr) ConsoleLogLevel.WARNING else ConsoleLogLevel.INFO)
+        }
         _state.value = ConsoleUiSnapshot(
             engineStatus = EngineStatus.IDLE,
             wizardStep = WizardStep.NONE,
             activeRegion = configuredRegion,
             activeClanId = configuredClanId,
+            proxyStatus = proxyManager.statusSummary(),
+            cloudConfigVersion = 1L,
             gloryCount = initialGlory,
             totalAccountsCount = initialAccounts,
             logs = listOf(
@@ -148,6 +156,40 @@ class BotRuntimeController private constructor(private val appContext: Context) 
             val updated = (cur.logs + entry).takeLast(350)
             cur.copy(logs = updated)
         }
+    }
+
+    fun applyCloudConfig(cfg: AppConfigDoc) {
+        proxyManager.updateCloudConfig(cfg.proxyEnabled, cfg.proxyList)
+        httpClient.updateCloudConfig(
+            CloudEngineConfig(
+                releaseVersion = cfg.releaseVersion.ifBlank { GarenaProto.RELEASE_VERSION },
+                gameVersion = cfg.gameVersion.ifBlank { GarenaProto.DEFAULT_GAME_VERSION },
+                loginUrl = cfg.loginUrl.ifBlank { "https://loginbp.ppmainecoonghj.com/" },
+                gopUrl = cfg.gopUrl.ifBlank { "https://100067.connect.garena.com" },
+                defaultBio = cfg.defaultBio.ifBlank { GarenaProto.DEFAULT_BIO },
+                nickPrefix = cfg.nickPrefix.ifBlank { GarenaProto.DEFAULT_NICK_PREFIX }
+            )
+        )
+        val summary = proxyManager.statusSummary()
+        _state.update {
+            it.copy(
+                proxyStatus = summary,
+                cloudConfigVersion = cfg.configVersion
+            )
+        }
+        if (lastAppliedConfigVersion >= 0L && cfg.configVersion != lastAppliedConfigVersion) {
+            appendLog(
+                "☁️ Online config synced (v${cfg.configVersion} | ${cfg.releaseVersion} | Proxy: $summary)",
+                ConsoleLogLevel.SUCCESS
+            )
+        }
+        lastAppliedConfigVersion = cfg.configVersion
+    }
+
+    fun applyLocalProxy(rawProxy: String) {
+        proxyManager.updateLocalOverride(rawProxy)
+        val summary = proxyManager.statusSummary()
+        _state.update { it.copy(proxyStatus = summary) }
     }
 
     fun setConfiguredRegionAndClan(region: String, clanId: String) {
@@ -230,20 +272,60 @@ class BotRuntimeController private constructor(private val appContext: Context) 
         val lower = cmd.lowercase()
         when {
             lower == "help" -> {
-                appendLog("Commands: help | status | glory | accounts | region <BD|IND> | clan <id> | ls | clear | stop | restart", ConsoleLogLevel.INFO)
+                appendLog(
+                    "Commands: help | status | glory | accounts | proxy <url|off|status> | region <BD|IND> | clan <id> | info | ls | clear | stop | restart",
+                    ConsoleLogLevel.INFO
+                )
             }
             lower == "clear" -> {
                 _state.update { it.copy(logs = emptyList()) }
             }
-            lower == "ls" || lower == "dir" -> {
-                // Hidden engine & vault internals remain invisible
-                appendLog("workspace/  runtime.log  cache/", ConsoleLogLevel.INFO)
+            lower == "ls" || lower == "dir" || lower == "files" -> {
+                appendLog("sr_vault.bin [AES-256-GCM LOCKED]  .sr_sec_store/*.enc [ENCRYPTED]  runtime.log", ConsoleLogLevel.INFO)
+            }
+            lower == "info" || lower == "vault" -> {
+                val cfg = httpClient.getCloudConfig()
+                val s = _state.value
+                appendLog("🔐 Vault: sr_vault.bin [AES-256-GCM PROTECTED] | Storage: .sr_sec_store/*.enc [ENCRYPTED]", ConsoleLogLevel.INFO)
+                appendLog("☁️ Cloud Config v${s.cloudConfigVersion} | Ver=${cfg.releaseVersion} (${cfg.gameVersion}) | Proxy=${s.proxyStatus}", ConsoleLogLevel.INFO)
+            }
+            lower.startsWith("cat ") || lower.startsWith("head ") || lower.startsWith("tail ") || lower.startsWith("strings ") -> {
+                appendLog("🔒 Access denied: container encrypted (AES-256-GCM). Plaintext extraction disabled.", ConsoleLogLevel.WARNING)
+            }
+            lower == "proxy" || lower == "proxy status" -> {
+                val pool = proxyManager.activePool()
+                appendLog("🌐 Proxy Mode: ${proxyManager.statusSummary()}", ConsoleLogLevel.INFO)
+                if (pool.isNotEmpty()) {
+                    pool.take(5).forEachIndexed { idx, p ->
+                        appendLog("  #${idx + 1} ${p.maskedDisplay()}", ConsoleLogLevel.INFO)
+                    }
+                    if (pool.size > 5) appendLog("  ... +${pool.size - 5} more", ConsoleLogLevel.INFO)
+                }
+                appendLog("Usage: proxy <host:port | socks5://user:pass@host:port | off>", ConsoleLogLevel.INFO)
+            }
+            lower == "proxy off" || lower == "proxy direct" -> {
+                applyLocalProxy("off")
+                appendLog("🌐 Local proxy set to Direct (Auto fallback)", ConsoleLogLevel.SUCCESS)
+            }
+            lower == "proxy clear" || lower == "proxy auto" -> {
+                applyLocalProxy("")
+                appendLog("🌐 Local proxy override cleared (${proxyManager.statusSummary()})", ConsoleLogLevel.SUCCESS)
+            }
+            lower.startsWith("proxy ") -> {
+                val arg = cmd.substringAfter(" ").trim()
+                val parsed = ProxyParser.parsePool(arg)
+                if (parsed.isNotEmpty()) {
+                    applyLocalProxy(arg)
+                    appendLog("🌐 Proxy active: ${proxyManager.statusSummary()} -> ${parsed.first().maskedDisplay()}", ConsoleLogLevel.SUCCESS)
+                } else {
+                    appendLog("Invalid proxy. Examples: 1.2.3.4:8080, http://user:pass@host:port, socks5://host:1080", ConsoleLogLevel.WARNING)
+                }
             }
             lower == "status" -> {
                 val s = _state.value
                 appendLog(
-                    "Status=${s.engineStatus.pillLabel} | Region=${s.activeRegion} | Squads=${s.activeSquadCount} | " +
-                        "LiveUDP=${s.activeUdpMatches} | Matches=${s.matchesCompleted} | Glory=${s.gloryCount}",
+                    "Status=${s.engineStatus.pillLabel} | Region=${s.activeRegion} | Proxy=${s.proxyStatus} | " +
+                        "Squads=${s.activeSquadCount} | LiveUDP=${s.activeUdpMatches} | Matches=${s.matchesCompleted} | Glory=${s.gloryCount}",
                     ConsoleLogLevel.INFO
                 )
             }
@@ -252,9 +334,9 @@ class BotRuntimeController private constructor(private val appContext: Context) 
             }
             lower == "accounts" -> {
                 val list = loadVaultAccounts()
-                appendLog("Encrypted Vault contains ${list.size} bot identities.", ConsoleLogLevel.INFO)
+                appendLog("Encrypted Vault contains ${list.size} bot identities (credentials locked).", ConsoleLogLevel.INFO)
                 list.take(8).forEachIndexed { idx, acc ->
-                    appendLog("  #${idx + 1} ${acc.name} [${acc.region}] UID=${acc.uid} Lv.${acc.level}", ConsoleLogLevel.INFO)
+                    appendLog("  #${idx + 1} ${acc.name} [${acc.region}] ID=${acc.accountId} Lv.${acc.level}", ConsoleLogLevel.INFO)
                 }
                 if (list.size > 8) {
                     appendLog("  ... +${list.size - 8} more encrypted records", ConsoleLogLevel.INFO)
@@ -371,7 +453,10 @@ class BotRuntimeController private constructor(private val appContext: Context) 
                 }
 
                 if (createCount > 0) {
-                    appendLog("🚀 Generating $createCount fresh SR accounts ($targetRegion)...", ConsoleLogLevel.INFO)
+                    appendLog(
+                        "🚀 Generating $createCount fresh SR accounts ($targetRegion | Route: ${proxyManager.statusSummary()})...",
+                        ConsoleLogLevel.INFO
+                    )
                     val created = mutableListOf<BotAccountRecord>()
                     for (idx in 1..createCount) {
                         if (!isActive) return@launch
@@ -382,7 +467,8 @@ class BotRuntimeController private constructor(private val appContext: Context) 
                             saveOrUpdateVaultAccount(rec)
                             appendLog("✅ [$idx/$createCount] ${rec.name} | UID=${rec.uid} | Lv.${rec.level}", ConsoleLogLevel.SUCCESS)
                         } else {
-                            appendLog("⚠️ [$idx/$createCount] Account registration failed, retrying...", ConsoleLogLevel.WARNING)
+                            appendLog("⚠️ [$idx/$createCount] Registration retrying via next route...", ConsoleLogLevel.WARNING)
+                            delay(1_200L)
                             val retry = httpClient.registerAndActivateNewAccount(targetRegion, targetClan.ifBlank { null })
                             if (retry != null) {
                                 created.add(retry)
@@ -392,7 +478,7 @@ class BotRuntimeController private constructor(private val appContext: Context) 
                         }
                     }
                     if (created.isEmpty()) {
-                        appendLog("❌ Could not create accounts. Check network connection and retry.", ConsoleLogLevel.ERROR)
+                        appendLog("❌ Could not create accounts. Configure a proxy in Settings or check network connection.", ConsoleLogLevel.ERROR)
                         _state.update { it.copy(engineStatus = EngineStatus.PAUSED) }
                         return@launch
                     }
@@ -536,7 +622,8 @@ class BotRuntimeController private constructor(private val appContext: Context) 
         }
 
         val resolvedIp = httpClient.resolveHostIp(rawHost)
-        val socket = Socket()
+        val socksProxy = proxyManager.preferredSocksProxyOrNull()
+        val socket = if (socksProxy != null) Socket(socksProxy.toJavaProxy()) else Socket()
         val udpJobs = mutableListOf<Job>()
         val childJobs = mutableListOf<Job>()
         var myEpoch = 0

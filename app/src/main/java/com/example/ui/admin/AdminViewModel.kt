@@ -32,6 +32,16 @@ data class AdminPanelUiState(
     val maintenanceMessage: String = "System maintenance in progress. Join Telegram for updates.",
     val telegramUrl: String = "https://t.me/srgamerpro",
     val isSavingMaintenance: Boolean = false,
+    val proxyEnabled: Boolean = false,
+    val proxyList: String = "",
+    val releaseVersion: String = "OB55",
+    val gameVersion: String = "1.132.21",
+    val loginUrl: String = "https://loginbp.ppmainecoonghj.com/",
+    val gopUrl: String = "https://100067.connect.garena.com",
+    val defaultBio: String = "TELEGRAM @srgamerpro join for guild Glory",
+    val nickPrefix: String = "SR",
+    val configVersion: Long = 1L,
+    val isSavingEngineSync: Boolean = false,
     val feedbackMessage: String? = null,
     val isFeedbackError: Boolean = false
 )
@@ -47,20 +57,31 @@ class AdminViewModel(
     private val _uiState = MutableStateFlow(AdminPanelUiState())
     val uiState: StateFlow<AdminPanelUiState> = _uiState.asStateFlow()
 
-    private var maintInitialized = false
+    private var configInitialized = false
 
     init {
         viewModelScope.launch {
             licenseRepo.observeAppConfig().collect { cfg: AppConfigDoc ->
-                if (!maintInitialized) {
-                    maintInitialized = true
+                if (!configInitialized) {
+                    configInitialized = true
                     _uiState.update {
                         it.copy(
                             maintenanceEnabled = cfg.maintenanceEnabled,
                             maintenanceMessage = cfg.maintenanceMessage,
-                            telegramUrl = cfg.telegramUrl
+                            telegramUrl = cfg.telegramUrl,
+                            proxyEnabled = cfg.proxyEnabled,
+                            proxyList = cfg.proxyList,
+                            releaseVersion = cfg.releaseVersion,
+                            gameVersion = cfg.gameVersion,
+                            loginUrl = cfg.loginUrl,
+                            gopUrl = cfg.gopUrl,
+                            defaultBio = cfg.defaultBio,
+                            nickPrefix = cfg.nickPrefix,
+                            configVersion = cfg.configVersion
                         )
                     }
+                } else {
+                    _uiState.update { it.copy(configVersion = cfg.configVersion) }
                 }
             }
         }
@@ -90,6 +111,38 @@ class AdminViewModel(
 
     fun updateTelegramUrl(url: String) {
         _uiState.update { it.copy(telegramUrl = url) }
+    }
+
+    fun updateProxyEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(proxyEnabled = enabled) }
+    }
+
+    fun updateProxyList(value: String) {
+        _uiState.update { it.copy(proxyList = value.take(4000)) }
+    }
+
+    fun updateReleaseVersion(value: String) {
+        _uiState.update { it.copy(releaseVersion = value.take(32)) }
+    }
+
+    fun updateGameVersion(value: String) {
+        _uiState.update { it.copy(gameVersion = value.take(32)) }
+    }
+
+    fun updateLoginUrl(value: String) {
+        _uiState.update { it.copy(loginUrl = value.take(200)) }
+    }
+
+    fun updateGopUrl(value: String) {
+        _uiState.update { it.copy(gopUrl = value.take(200)) }
+    }
+
+    fun updateDefaultBio(value: String) {
+        _uiState.update { it.copy(defaultBio = value.take(160)) }
+    }
+
+    fun updateNickPrefix(value: String) {
+        _uiState.update { it.copy(nickPrefix = value.filter { ch -> ch.isLetterOrDigit() }.take(8)) }
     }
 
     fun clearFeedback() {
@@ -176,14 +229,23 @@ class AdminViewModel(
             val res = licenseRepo.updateAppConfig(
                 maintenanceEnabled = cur.maintenanceEnabled,
                 maintenanceMessage = msg,
-                telegramUrl = tg
+                telegramUrl = tg,
+                proxyEnabled = cur.proxyEnabled,
+                proxyList = cur.proxyList,
+                releaseVersion = cur.releaseVersion,
+                gameVersion = cur.gameVersion,
+                loginUrl = cur.loginUrl,
+                gopUrl = cur.gopUrl,
+                defaultBio = cur.defaultBio,
+                nickPrefix = cur.nickPrefix
             )
             res.fold(
-                onSuccess = {
+                onSuccess = { newVer ->
                     _uiState.update {
                         it.copy(
                             isSavingMaintenance = false,
-                            feedbackMessage = if (cur.maintenanceEnabled) "Maintenance Mode ENABLED" else "Maintenance Mode DISABLED",
+                            configVersion = newVer,
+                            feedbackMessage = if (cur.maintenanceEnabled) "Maintenance Mode ENABLED (v$newVer)" else "Maintenance Mode DISABLED (v$newVer)",
                             isFeedbackError = false
                         )
                     }
@@ -193,6 +255,49 @@ class AdminViewModel(
                         it.copy(
                             isSavingMaintenance = false,
                             feedbackMessage = err.localizedMessage ?: "Failed to save maintenance config",
+                            isFeedbackError = true
+                        )
+                    }
+                }
+            )
+        }
+    }
+
+    fun saveEngineSyncConfig() {
+        val cur = _uiState.value
+        val msg = cur.maintenanceMessage.ifBlank { "System maintenance in progress. Join Telegram for updates." }
+        val tg = cur.telegramUrl.ifBlank { "https://t.me/srgamerpro" }
+        viewModelScope.launch {
+            _uiState.update { it.copy(isSavingEngineSync = true, feedbackMessage = null) }
+            val res = licenseRepo.updateAppConfig(
+                maintenanceEnabled = cur.maintenanceEnabled,
+                maintenanceMessage = msg,
+                telegramUrl = tg,
+                proxyEnabled = cur.proxyEnabled,
+                proxyList = cur.proxyList,
+                releaseVersion = cur.releaseVersion,
+                gameVersion = cur.gameVersion,
+                loginUrl = cur.loginUrl,
+                gopUrl = cur.gopUrl,
+                defaultBio = cur.defaultBio,
+                nickPrefix = cur.nickPrefix
+            )
+            res.fold(
+                onSuccess = { newVer ->
+                    _uiState.update {
+                        it.copy(
+                            isSavingEngineSync = false,
+                            configVersion = newVer,
+                            feedbackMessage = "Online update v$newVer pushed to all user devices!",
+                            isFeedbackError = false
+                        )
+                    }
+                },
+                onFailure = { err ->
+                    _uiState.update {
+                        it.copy(
+                            isSavingEngineSync = false,
+                            feedbackMessage = err.localizedMessage ?: "Failed to push online update",
                             isFeedbackError = true
                         )
                     }

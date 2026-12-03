@@ -144,6 +144,8 @@ data class ConsoleUiSnapshot(
     val wizardStep: WizardStep = WizardStep.NONE,
     val activeRegion: String = "BD",
     val activeClanId: String = "",
+    val proxyStatus: String = "Direct (Auto)",
+    val cloudConfigVersion: Long = 1L,
     val gloryCount: Int = 0,
     val matchesStarted: Int = 0,
     val matchesCompleted: Int = 0,
