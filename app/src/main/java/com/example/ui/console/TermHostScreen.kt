@@ -6,6 +6,7 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicTextField
@@ -224,12 +226,20 @@ fun TermHostScreen(
             initialRegion = licenseState.region,
             initialClanId = licenseState.clanId,
             initialProxy = licenseState.localProxy,
+            initialCountry = licenseState.proxyCountry,
             proxyStatus = consoleState.proxyStatus,
+            aiAutoFixEnabled = consoleState.aiAutoFixEnabled,
+            aiStatusSummary = consoleState.aiStatusSummary,
             cloudConfigVersion = consoleState.cloudConfigVersion,
+            cloudWorkspaceStatus = consoleState.cloudWorkspaceStatus,
             licenseState = licenseState,
             deviceId = dialogState.deviceId,
             onDismiss = { viewModel.dismissSettingsDialog() },
-            onSave = { reg, clan, proxy -> viewModel.saveSettings(reg, clan, proxy) },
+            onSave = { reg, clan, proxy, country -> viewModel.saveSettings(reg, clan, proxy, country) },
+            onRunAiCheck = {
+                viewModel.dismissSettingsDialog()
+                viewModel.triggerAiHealthCheck()
+            },
             onOpenKeyUnlock = {
                 viewModel.dismissSettingsDialog()
                 viewModel.openKeyDialog()
@@ -851,9 +861,19 @@ private fun HudOverlayDialog(
                     color = TermHostPalette.TextSecondary
                 )
                 Text(
-                    text = "Route: ${consoleState.proxyStatus}  •  Cloud Sync: v${consoleState.cloudConfigVersion}",
+                    text = "Route: ${consoleState.proxyStatus}  •  Config: v${consoleState.cloudConfigVersion}",
                     style = MaterialTheme.typography.labelSmall,
                     color = TermHostPalette.NeonCyan
+                )
+                Text(
+                    text = "${consoleState.cloudWorkspaceStatus}  •  Vault Bots: ${consoleState.totalAccountsCount}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TermHostPalette.NeonGreen
+                )
+                Text(
+                    text = "${if (consoleState.aiAutoFixEnabled) "AI ON" else "AI OFF"}  •  ${consoleState.aiStatusSummary}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (consoleState.aiAutoFixEnabled) TermHostPalette.NeonGreen else TermHostPalette.TextMuted
                 )
 
                 HorizontalDivider(color = TermHostPalette.BorderSubtle)
@@ -934,17 +954,23 @@ private fun SettingsDialog(
     initialRegion: String,
     initialClanId: String,
     initialProxy: String,
+    initialCountry: String,
     proxyStatus: String,
+    aiAutoFixEnabled: Boolean,
+    aiStatusSummary: String,
     cloudConfigVersion: Long,
+    cloudWorkspaceStatus: String,
     licenseState: CachedLicenseState,
     deviceId: String,
     onDismiss: () -> Unit,
-    onSave: (String, String, String) -> Unit,
+    onSave: (String, String, String, String) -> Unit,
+    onRunAiCheck: () -> Unit,
     onOpenKeyUnlock: () -> Unit
 ) {
     var selectedRegion by remember { mutableStateOf(initialRegion) }
     var clanInput by remember { mutableStateOf(initialClanId) }
     var proxyInput by remember { mutableStateOf(initialProxy) }
+    var selectedCountry by remember { mutableStateOf(initialCountry.ifBlank { "AUTO" }) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -958,7 +984,7 @@ private fun SettingsDialog(
             }
         },
         text = {
-            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Text(stringResource(R.string.settings_region), style = MaterialTheme.typography.labelMedium)
                 Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     listOf("BD", "IND").forEach { reg ->
@@ -969,6 +995,26 @@ private fun SettingsDialog(
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = TermHostPalette.PillCyanFill,
                                 selectedLabelColor = TermHostPalette.NeonCyan
+                            )
+                        )
+                    }
+                }
+
+                Text(stringResource(R.string.settings_proxy_country), style = MaterialTheme.typography.labelMedium)
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("AUTO", "BD", "IN", "SG", "ID", "US", "ALL").forEach { cc ->
+                        FilterChip(
+                            selected = selectedCountry.equals(cc, ignoreCase = true),
+                            onClick = { selectedCountry = cc },
+                            label = { Text(cc) },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = TermHostPalette.PillGreenFill,
+                                selectedLabelColor = TermHostPalette.NeonGreen
                             )
                         )
                     }
@@ -1006,10 +1052,36 @@ private fun SettingsDialog(
                 )
 
                 Text(
-                    text = "Route: $proxyStatus • Cloud v$cloudConfigVersion",
+                    text = "Route: $proxyStatus • Config v$cloudConfigVersion",
                     style = MaterialTheme.typography.labelSmall,
                     color = TermHostPalette.NeonCyan
                 )
+                Text(
+                    text = cloudWorkspaceStatus,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = TermHostPalette.NeonCyan
+                )
+                Text(
+                    text = "${if (aiAutoFixEnabled) "AI ON" else "AI OFF"} • $aiStatusSummary",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (aiAutoFixEnabled) TermHostPalette.NeonGreen else TermHostPalette.NeonAmber
+                )
+
+                if (aiAutoFixEnabled) {
+                    OutlinedButton(
+                        onClick = onRunAiCheck,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(48.dp)
+                            .testTag("settings_run_ai_check_button")
+                    ) {
+                        Text(
+                            stringResource(R.string.settings_run_ai_check),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TermHostPalette.NeonGreen
+                        )
+                    }
+                }
 
                 HorizontalDivider(color = TermHostPalette.BorderSubtle)
 
@@ -1040,7 +1112,7 @@ private fun SettingsDialog(
         },
         confirmButton = {
             Button(
-                onClick = { onSave(selectedRegion, clanInput, proxyInput) },
+                onClick = { onSave(selectedRegion, clanInput, proxyInput, selectedCountry) },
                 colors = ButtonDefaults.buttonColors(
                     containerColor = TermHostPalette.NeonCyan,
                     contentColor = TermHostPalette.BgDeep

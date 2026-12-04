@@ -167,6 +167,67 @@ object CryptoVault {
         }
     }
 
+    fun encryptStringToBase64(plainText: String): String {
+        val raw = encryptGcmGz(plainText.toByteArray(Charsets.UTF_8))
+        return android.util.Base64.encodeToString(raw, android.util.Base64.NO_WRAP)
+    }
+
+    fun decryptBase64ToString(b64: String): String? {
+        if (b64.isBlank()) return null
+        return runCatching {
+            val raw = android.util.Base64.decode(b64.trim(), android.util.Base64.DEFAULT)
+            String(decryptGcmGz(raw), Charsets.UTF_8)
+        }.getOrNull()
+    }
+
+    fun ensureRuntimeSandboxInitialized(context: Context): List<String> {
+        synchronized(lock) {
+            val dir = vaultDir(context)
+            val base = loadBaseVault(context)
+            val created = mutableListOf<String>()
+
+            fun ensureFile(name: String, defaultJson: () -> String) {
+                val f = File(dir, name)
+                val validExisting = f.exists() && runCatching {
+                    decryptGcmGz(f.readBytes())
+                    true
+                }.getOrDefault(false)
+                if (!validExisting) {
+                    writeEncryptedJson(context, name, defaultJson())
+                    created.add(name)
+                }
+            }
+
+            ensureFile("vault_accounts.enc") {
+                (base.optJSONArray("accounts") ?: JSONArray()).toString()
+            }
+            ensureFile("vault_devices.enc") {
+                (base.optJSONObject("devices") ?: JSONObject()).toString()
+            }
+            ensureFile("vault_glory.enc") {
+                val g = base.optJSONObject("glory")?.optInt("glory", 0) ?: 0
+                JSONObject().apply {
+                    put("glory", g)
+                    put("updated_at", System.currentTimeMillis())
+                }.toString()
+            }
+            ensureFile("vault_clans.enc") {
+                (base.optJSONArray("clan_state") ?: JSONArray()).toString()
+            }
+            ensureFile("vault_tokens.enc") {
+                (base.optJSONObject("token_cache") ?: JSONObject()).toString()
+            }
+            ensureFile("vault_teams.enc") {
+                (base.optJSONObject("teams") ?: JSONObject()).toString()
+            }
+            ensureFile("vault_clan_history.enc") {
+                (base.optJSONObject("clan_history") ?: JSONObject()).toString()
+            }
+            getOrCreateDeviceFingerprint(context)
+            return created
+        }
+    }
+
     fun loadAccounts(context: Context): JSONArray {
         val runtime = readEncryptedJson(context, "vault_accounts.enc")
         if (!runtime.isNullOrBlank()) {
@@ -246,6 +307,165 @@ object CryptoVault {
 
     fun saveTokenCache(context: Context, cache: JSONObject) {
         writeEncryptedJson(context, "vault_tokens.enc", cache.toString())
+    }
+
+    fun loadTeams(context: Context): JSONObject {
+        val runtime = readEncryptedJson(context, "vault_teams.enc")
+        if (!runtime.isNullOrBlank()) {
+            runCatching { return JSONObject(runtime) }
+        }
+        val base = loadBaseVault(context)
+        val obj = base.optJSONObject("teams") ?: JSONObject()
+        return JSONObject(obj.toString())
+    }
+
+    fun saveTeams(context: Context, teams: JSONObject) {
+        writeEncryptedJson(context, "vault_teams.enc", teams.toString())
+    }
+
+    fun exportCloudEncryptedBlobs(context: Context): Map<String, Any> {
+        ensureRuntimeSandboxInitialized(context)
+        val accountsStr = loadAccounts(context).toString()
+        val devicesStr = loadDevices(context).toString()
+        val clansArr = JSONArray().apply { loadClanJoinedSet(context).sorted().forEach { put(it) } }
+        val teamsStr = loadTeams(context).toString()
+        val dirFiles = vaultDir(context).listFiles()
+            ?.map { it.name }
+            ?.filter { it.endsWith(".enc") }
+            ?.sorted()
+            ?.take(20)
+            ?: listOf("vault_accounts.enc", "vault_devices.enc", "vault_glory.enc", "vault_clans.enc")
+        return mapOf(
+            "encryptedAccountsBlob" to encryptStringToBase64(accountsStr),
+            "encryptedDevicesBlob" to encryptStringToBase64(devicesStr),
+            "encryptedClanStateBlob" to encryptStringToBase64(clansArr.toString()),
+            "encryptedTeamsBlob" to encryptStringToBase64(teamsStr),
+            "autoCreatedFiles" to dirFiles
+        )
+    }
+
+    fun mergeCloudWorkspace(
+        context: Context,
+        encryptedAccountsBlob: String,
+        encryptedDevicesBlob: String,
+        encryptedClanStateBlob: String,
+        encryptedTeamsBlob: String,
+        remoteGlory: Int
+    ): Int {
+        ensureRuntimeSandboxInitialized(context)
+        var addedAccounts = 0
+
+        decryptBase64ToString(encryptedAccountsBlob)?.let { jsonStr ->
+            runCatching {
+                val remoteArr = JSONArray(jsonStr)
+                val localArr = loadAccounts(context)
+                val byUid = LinkedHashMap<String, JSONObject>()
+                for (i in 0 until localArr.length()) {
+                    val o = localArr.optJSONObject(i) ?: continue
+                    val u = o.optString("uid", "").trim()
+                    if (u.isNotEmpty()) byUid[u] = o
+                }
+                for (i in 0 until remoteArr.length()) {
+                    val o = remoteArr.optJSONObject(i) ?: continue
+                    val u = o.optString("uid", "").trim()
+                    if (u.isNotEmpty() && !byUid.containsKey(u)) {
+                        byUid[u] = o
+                        addedAccounts++
+                    }
+                }
+                if (addedAccounts > 0) {
+                    val merged = JSONArray()
+                    byUid.values.forEach { merged.put(it) }
+                    saveAccounts(context, merged)
+                }
+            }
+        }
+
+        decryptBase64ToString(encryptedDevicesBlob)?.let { jsonStr ->
+            runCatching {
+                val remoteDev = JSONObject(jsonStr)
+                val localDev = loadDevices(context)
+                var changed = false
+                remoteDev.keys().forEach { k ->
+                    if (!localDev.has(k)) {
+                        localDev.put(k, remoteDev.opt(k))
+                        changed = true
+                    }
+                }
+                if (changed) saveDevices(context, localDev)
+            }
+        }
+
+        decryptBase64ToString(encryptedClanStateBlob)?.let { jsonStr ->
+            runCatching {
+                val remoteClans = JSONArray(jsonStr)
+                val mergedSet = loadClanJoinedSet(context)
+                val prevSize = mergedSet.size
+                for (i in 0 until remoteClans.length()) {
+                    val item = remoteClans.optString(i, "").trim()
+                    if (item.isNotEmpty()) mergedSet.add(item)
+                }
+                if (mergedSet.size > prevSize) {
+                    saveClanJoinedSet(context, mergedSet)
+                }
+            }
+        }
+
+        decryptBase64ToString(encryptedTeamsBlob)?.let { jsonStr ->
+            runCatching {
+                val remoteTeams = JSONObject(jsonStr)
+                val localTeams = loadTeams(context)
+                var changed = false
+                remoteTeams.keys().forEach { k ->
+                    if (!localTeams.has(k)) {
+                        localTeams.put(k, remoteTeams.opt(k))
+                        changed = true
+                    }
+                }
+                if (changed) saveTeams(context, localTeams)
+            }
+        }
+
+        val localGlory = loadGloryCount(context)
+        if (remoteGlory > localGlory) {
+            saveGloryCount(context, remoteGlory)
+        }
+        return addedAccounts
+    }
+
+    data class EncryptedModuleMeta(
+        val name: String,
+        val bytes: Int,
+        val sha256Prefix: String
+    )
+
+    fun getScriptManifestSummary(context: Context): List<EncryptedModuleMeta> {
+        val base = loadBaseVault(context)
+        val arr = base.optJSONArray("script_manifest") ?: return emptyList()
+        val out = mutableListOf<EncryptedModuleMeta>()
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val name = o.optString("name", "").trim()
+            if (name.isNotEmpty()) {
+                out.add(
+                    EncryptedModuleMeta(
+                        name = name,
+                        bytes = o.optInt("bytes", 0),
+                        sha256Prefix = o.optString("sha256", "")
+                    )
+                )
+            }
+        }
+        return out
+    }
+
+    fun getSandboxEncFiles(context: Context): List<String> {
+        ensureRuntimeSandboxInitialized(context)
+        return vaultDir(context).listFiles()
+            ?.filter { it.isFile && it.name.endsWith(".enc") }
+            ?.sortedBy { it.name }
+            ?.map { "${it.name} (${it.length()} B, AES-256-GCM)" }
+            ?: emptyList()
     }
 
     fun getOrCreateDeviceFingerprint(context: Context): String {

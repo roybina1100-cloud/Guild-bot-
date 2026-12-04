@@ -34,6 +34,9 @@ data class AdminPanelUiState(
     val isSavingMaintenance: Boolean = false,
     val proxyEnabled: Boolean = false,
     val proxyList: String = "",
+    val autoProxyEnabled: Boolean = true,
+    val proxyCountry: String = "AUTO",
+    val aiAutoFixEnabled: Boolean = true,
     val releaseVersion: String = "OB55",
     val gameVersion: String = "1.132.21",
     val loginUrl: String = "https://loginbp.ppmainecoonghj.com/",
@@ -71,6 +74,9 @@ class AdminViewModel(
                             telegramUrl = cfg.telegramUrl,
                             proxyEnabled = cfg.proxyEnabled,
                             proxyList = cfg.proxyList,
+                            autoProxyEnabled = cfg.autoProxyEnabled,
+                            proxyCountry = cfg.proxyCountry,
+                            aiAutoFixEnabled = cfg.aiAutoFixEnabled,
                             releaseVersion = cfg.releaseVersion,
                             gameVersion = cfg.gameVersion,
                             loginUrl = cfg.loginUrl,
@@ -119,6 +125,18 @@ class AdminViewModel(
 
     fun updateProxyList(value: String) {
         _uiState.update { it.copy(proxyList = value.take(4000)) }
+    }
+
+    fun updateAutoProxyEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(autoProxyEnabled = enabled) }
+    }
+
+    fun updateProxyCountry(country: String) {
+        _uiState.update { it.copy(proxyCountry = country.trim().uppercase().take(8).ifBlank { "AUTO" }) }
+    }
+
+    fun updateAiAutoFixEnabled(enabled: Boolean) {
+        _uiState.update { it.copy(aiAutoFixEnabled = enabled) }
     }
 
     fun updateReleaseVersion(value: String) {
@@ -232,6 +250,9 @@ class AdminViewModel(
                 telegramUrl = tg,
                 proxyEnabled = cur.proxyEnabled,
                 proxyList = cur.proxyList,
+                autoProxyEnabled = cur.autoProxyEnabled,
+                proxyCountry = cur.proxyCountry,
+                aiAutoFixEnabled = cur.aiAutoFixEnabled,
                 releaseVersion = cur.releaseVersion,
                 gameVersion = cur.gameVersion,
                 loginUrl = cur.loginUrl,
@@ -275,6 +296,9 @@ class AdminViewModel(
                 telegramUrl = tg,
                 proxyEnabled = cur.proxyEnabled,
                 proxyList = cur.proxyList,
+                autoProxyEnabled = cur.autoProxyEnabled,
+                proxyCountry = cur.proxyCountry,
+                aiAutoFixEnabled = cur.aiAutoFixEnabled,
                 releaseVersion = cur.releaseVersion,
                 gameVersion = cur.gameVersion,
                 loginUrl = cur.loginUrl,

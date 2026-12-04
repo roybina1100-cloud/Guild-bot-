@@ -49,7 +49,8 @@ data class BotAccountRecord(
     val informationalAddrs: String = "202.81.106.13:39801",
     val serverTime: Long = 0L,
     val aesAkHex: String = "",
-    val ivIHex: String = ""
+    val ivIHex: String = "",
+    val serverName: String = ""
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("uid", uid)
@@ -57,6 +58,7 @@ data class BotAccountRecord(
         put("account_id", accountId)
         put("name", name)
         put("region", region)
+        put("server", serverName.ifBlank { if (region.equals("IND", ignoreCase = true)) "INDIA" else "BANGLADESH" })
         put("level", level)
         put("exp", exp)
         if (deviceId.isNotBlank()) put("device_id", deviceId)
@@ -77,12 +79,19 @@ data class BotAccountRecord(
             val uid = obj.optString("uid", "").trim()
             val pwd = obj.optString("password", "").trim()
             if (uid.isEmpty() || pwd.isEmpty()) return null
+            val srv = obj.optString("server", "").trim().uppercase()
+            val rawRegion = obj.optString("region", "").trim().uppercase()
+            val reg = when {
+                rawRegion == "IND" || rawRegion == "IN" || srv == "INDIA" -> "IND"
+                rawRegion.isNotBlank() -> rawRegion
+                else -> "BD"
+            }
             return BotAccountRecord(
                 uid = uid,
                 password = pwd,
                 accountId = obj.optString("account_id", uid).ifBlank { uid },
-                name = obj.optString("nickname", obj.optString("name", "SR_$uid")).ifBlank { "SR_$uid" },
-                region = obj.optString("region", "BD").uppercase().ifBlank { "BD" },
+                name = obj.optString("nickname", obj.optString("name", "SRx_$uid")).ifBlank { "SRx_$uid" },
+                region = reg,
                 level = obj.optInt("level", 2).coerceAtLeast(1),
                 exp = obj.optInt("exp", 48).coerceAtLeast(0),
                 deviceId = obj.optString("device_id", ""),
@@ -95,7 +104,8 @@ data class BotAccountRecord(
                 informationalAddrs = obj.optString("informational_addrs", "202.81.106.13:39801"),
                 serverTime = obj.optLong("server_time", 0L),
                 aesAkHex = obj.optString("aes_ak", ""),
-                ivIHex = obj.optString("iv_i", "")
+                ivIHex = obj.optString("iv_i", ""),
+                serverName = srv.ifBlank { if (reg == "IND") "INDIA" else "BANGLADESH" }
             )
         }
     }
@@ -144,8 +154,12 @@ data class ConsoleUiSnapshot(
     val wizardStep: WizardStep = WizardStep.NONE,
     val activeRegion: String = "BD",
     val activeClanId: String = "",
-    val proxyStatus: String = "Direct (Auto)",
+    val proxyStatus: String = "Auto-Country (Ready + Direct)",
+    val proxyCountry: String = "AUTO",
+    val aiAutoFixEnabled: Boolean = true,
+    val aiStatusSummary: String = "AI Guardian: Standby",
     val cloudConfigVersion: Long = 1L,
+    val cloudWorkspaceStatus: String = "Cloud: Connecting...",
     val gloryCount: Int = 0,
     val matchesStarted: Int = 0,
     val matchesCompleted: Int = 0,

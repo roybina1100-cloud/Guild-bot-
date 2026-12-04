@@ -1,10 +1,12 @@
 package com.example
 
+import com.example.engine.AutoProxyHarvester
 import com.example.engine.GarenaProto
 import com.example.engine.ProxyParser
 import com.example.engine.ProxyRotationManager
 import com.example.engine.ProxyType
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -40,24 +42,47 @@ class ProxyAndProtoUnitTest {
     }
 
     @Test
-    fun `proxy rotation manager merges local and cloud with direct fallback`() {
+    fun `proxy rotation manager merges local cloud auto pools and enforces failure cooldown`() {
         val mgr = ProxyRotationManager()
         assertEquals(listOf(null), mgr.candidateRoutes())
-        assertEquals("Direct (Auto)", mgr.statusSummary())
+        assertTrue(mgr.statusSummary().contains("Auto-Country"))
 
-        mgr.updateCloudConfig(true, "http://1.1.1.1:8080\nsocks5://2.2.2.2:1080")
+        mgr.updateCloudConfig(true, "http://1.1.1.1:8080\nsocks5://2.2.2.2:1080", autoProxyEnabled = true, country = "BD")
+        val pAuto = ProxyParser.parseLine("socks5://3.3.3.3:1080", "BD")!!
+        mgr.updateAutoProxyPool(listOf(pAuto))
+
         val routes = mgr.candidateRoutes()
-        assertEquals(3, routes.size)
+        assertEquals(4, routes.size)
         assertNull(routes.last())
-        assertEquals("2.2.2.2", mgr.preferredSocksProxyOrNull()?.host)
+        assertTrue(mgr.statusSummary().contains("Cloud (2) + BD (1)"))
+
+        // Mark failing proxy on cooldown -> activePool skips it while healthy peers remain
+        mgr.markProxyFailed(pAuto)
+        val activeAfterFail = mgr.activePool()
+        assertFalse(activeAfterFail.any { it.host == "3.3.3.3" })
+
+        mgr.markProxySuccess(pAuto)
+        assertTrue(mgr.activePool().any { it.host == "3.3.3.3" })
 
         mgr.updateLocalOverride("socks5://9.9.9.9:1080")
-        assertEquals("Local (1) + Cloud (2)", mgr.statusSummary())
-        assertEquals("9.9.9.9", mgr.preferredSocksProxyOrNull()?.host)
+        assertTrue(mgr.statusSummary().startsWith("Local (1)"))
 
         mgr.updateLocalOverride("off")
         assertEquals(listOf(null), mgr.candidateRoutes())
         assertTrue(mgr.statusSummary().contains("Direct"))
+    }
+
+    @Test
+    fun `country normalization and harvester country mapping resolve expected codes`() {
+        assertEquals("AUTO", ProxyRotationManager.normalizeCountry(""))
+        assertEquals("IN", ProxyRotationManager.normalizeCountry("india"))
+        assertEquals("BD", ProxyRotationManager.normalizeCountry("Bangladesh"))
+        assertEquals("ALL", ProxyRotationManager.normalizeCountry("global"))
+
+        assertEquals(listOf("BD", "SG", "IN"), AutoProxyHarvester.resolveCountryCodes("AUTO", "BD"))
+        assertEquals(listOf("IN", "SG", "ID"), AutoProxyHarvester.resolveCountryCodes("AUTO", "IND"))
+        assertEquals(listOf("US", "SG", "all"), AutoProxyHarvester.resolveCountryCodes("us", "BD"))
+        assertEquals(listOf("all"), AutoProxyHarvester.resolveCountryCodes("ALL", "IND"))
     }
 
     @Test
@@ -68,5 +93,19 @@ class ProxyAndProtoUnitTest {
 
         val sig = GarenaProto.hmacSha256Hex("{\"app_id\":100067}")
         assertEquals(64, sig.length)
+    }
+
+    @Test
+    fun `homer preset loadout and mini field 22 blob build valid payloads`() {
+        val homerBytes = GarenaProto.buildHomerPresetLoadoutProto()
+        assertTrue(homerBytes.isNotEmpty())
+        val decoded = GarenaProto.decodeProtobufRaw(homerBytes)
+        assertTrue(decoded.containsKey(1))
+        assertTrue(decoded.containsKey(2))
+        assertTrue(decoded.containsKey(6))
+        assertEquals(1L, decoded[11]?.firstOrNull()?.varint)
+
+        assertTrue(GarenaProto.MINI_FIELD_22_BLOB.size > 100)
+        assertEquals("1.134.14", GarenaProto.DEFAULT_IND_GAME_VERSION)
     }
 }

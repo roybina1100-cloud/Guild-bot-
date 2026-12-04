@@ -28,6 +28,9 @@ service cloud.firestore {
              data.telegramUrl is string && data.telegramUrl.size() <= 300 &&
              (!('proxyEnabled' in data) || data.proxyEnabled is bool) &&
              (!('proxyList' in data) || (data.proxyList is string && data.proxyList.size() <= 4000)) &&
+             (!('autoProxyEnabled' in data) || data.autoProxyEnabled is bool) &&
+             (!('proxyCountry' in data) || (data.proxyCountry is string && data.proxyCountry.size() <= 8)) &&
+             (!('aiAutoFixEnabled' in data) || data.aiAutoFixEnabled is bool) &&
              (!('releaseVersion' in data) || (data.releaseVersion is string && data.releaseVersion.size() <= 32)) &&
              (!('gameVersion' in data) || (data.gameVersion is string && data.gameVersion.size() <= 32)) &&
              (!('loginUrl' in data) || (data.loginUrl is string && data.loginUrl.size() <= 200)) &&
@@ -109,7 +112,8 @@ service cloud.firestore {
                        incoming().keys().hasAll(['maintenanceEnabled', 'maintenanceMessage', 'telegramUrl', 'updatedBy', 'createdAt', 'updatedAt']) &&
                        incoming().keys().hasOnly([
                          'maintenanceEnabled', 'maintenanceMessage', 'telegramUrl',
-                         'proxyEnabled', 'proxyList', 'releaseVersion', 'gameVersion',
+                         'proxyEnabled', 'proxyList', 'autoProxyEnabled', 'proxyCountry', 'aiAutoFixEnabled',
+                         'releaseVersion', 'gameVersion',
                          'loginUrl', 'gopUrl', 'defaultBio', 'nickPrefix', 'configVersion',
                          'updatedBy', 'createdAt', 'updatedAt'
                        ]) &&
@@ -123,9 +127,63 @@ service cloud.firestore {
                        incoming().updatedAt <= request.time &&
                        incoming().diff(existing()).affectedKeys().hasOnly([
                          'maintenanceEnabled', 'maintenanceMessage', 'telegramUrl',
-                         'proxyEnabled', 'proxyList', 'releaseVersion', 'gameVersion',
+                         'proxyEnabled', 'proxyList', 'autoProxyEnabled', 'proxyCountry', 'aiAutoFixEnabled',
+                         'releaseVersion', 'gameVersion',
                          'loginUrl', 'gopUrl', 'defaultBio', 'nickPrefix', 'configVersion',
                          'updatedBy', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+
+    function isValidWorkspaceId(id) {
+      return id is string && id.size() >= 6 && id.size() <= 128 && id.matches('^(WS_|DEV_)[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidBotWorkspace(data, docId) {
+      return data.workspaceId is string && data.workspaceId == docId &&
+             data.gloryCount is int && data.gloryCount >= 0 && data.gloryCount <= 100000000 &&
+             data.matchesCompleted is int && data.matchesCompleted >= 0 && data.matchesCompleted <= 100000000 &&
+             data.activeRegion is string && (data.activeRegion == 'BD' || data.activeRegion == 'IND') &&
+             (!('activeClanId' in data) || (data.activeClanId is string && data.activeClanId.size() <= 32)) &&
+             data.encryptedAccountsBlob is string && data.encryptedAccountsBlob.size() <= 200000 &&
+             data.encryptedDevicesBlob is string && data.encryptedDevicesBlob.size() <= 200000 &&
+             data.encryptedClanStateBlob is string && data.encryptedClanStateBlob.size() <= 50000 &&
+             data.encryptedTeamsBlob is string && data.encryptedTeamsBlob.size() <= 50000 &&
+             (!('autoCreatedFiles' in data) || (data.autoCreatedFiles is list && data.autoCreatedFiles.size() <= 20)) &&
+             data.syncVersion is int && data.syncVersion >= 1 &&
+             data.createdAt is timestamp &&
+             data.updatedAt is timestamp;
+    }
+
+    match /bot_workspaces/{workspaceId} {
+      allow get: if isValidWorkspaceId(workspaceId);
+      allow list: if false;
+
+      allow create: if isValidWorkspaceId(workspaceId) &&
+                       isValidBotWorkspace(incoming(), workspaceId) &&
+                       incoming().keys().hasAll([
+                         'workspaceId', 'gloryCount', 'matchesCompleted', 'activeRegion',
+                         'encryptedAccountsBlob', 'encryptedDevicesBlob', 'encryptedClanStateBlob',
+                         'encryptedTeamsBlob', 'syncVersion', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'workspaceId', 'gloryCount', 'matchesCompleted', 'activeRegion', 'activeClanId',
+                         'encryptedAccountsBlob', 'encryptedDevicesBlob', 'encryptedClanStateBlob',
+                         'encryptedTeamsBlob', 'autoCreatedFiles', 'syncVersion', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().createdAt <= request.time &&
+                       incoming().updatedAt <= request.time;
+
+      allow update: if isValidWorkspaceId(workspaceId) &&
+                       isValidBotWorkspace(incoming(), workspaceId) &&
+                       incoming().workspaceId == existing().workspaceId &&
+                       incoming().createdAt == existing().createdAt &&
+                       incoming().updatedAt <= request.time &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'gloryCount', 'matchesCompleted', 'activeRegion', 'activeClanId',
+                         'encryptedAccountsBlob', 'encryptedDevicesBlob', 'encryptedClanStateBlob',
+                         'encryptedTeamsBlob', 'autoCreatedFiles', 'syncVersion', 'updatedAt'
                        ]);
 
       allow delete: if false;

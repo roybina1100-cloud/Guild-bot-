@@ -79,8 +79,9 @@ class GarenaHttpClient(
         private const val DEFAULT_LOGIN_BASE = "https://loginbp.ppmainecoonghj.com"
         private const val DEFAULT_GOP_BASE = "https://100067.connect.garena.com"
         private const val DATADOME_COOKIE =
-            "datadome=nmP601L~4DvFBNemgIhE2d3Y~tR68_GHUaV8WhUdKLhjg74S_YsRWpOCnYL8cNtz" +
-                "58Olr_SEm1GSttQImpJO1j15k2AGGY~bFDp0hfrk6p0Dv_JZSGXJUGhhY_QsQ~5H"
+            "datadome=y23Z3X17pgkMHEt5zY8dqxC6BIf7WJMgC0RXNbqifHT7t9zajKe_hegFb1Ie9_7Jix" +
+                "Xpz7FRGVodOn~mWPk_NrqIIhUOXDYqKOahzoRQcyEy77GWEMcdA9_MqPJeM5qv"
+        private const val CLAN_JOIN_API_URL = "https://ariyan-join-a9x.vercel.app/join"
 
         private val JWT_REGEX = Regex("eyJ[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+\\.[A-Za-z0-9_-]+")
         private val socksAuthInstalled = AtomicBoolean(false)
@@ -88,7 +89,20 @@ class GarenaHttpClient(
     }
 
     @Volatile
+    var lastRegistrationError: String = ""
+        private set
+
+    private sealed class GuestUidResult {
+        data class Ok(val uid: String) : GuestUidResult()
+        data class RateLimited(val reason: String) : GuestUidResult()
+        data class Error(val reason: String) : GuestUidResult()
+    }
+
+    @Volatile
     var diagListener: ((String, Boolean) -> Unit)? = null
+
+    @Volatile
+    var retryBackoffMs: Long = 300L
 
     @Volatile
     private var cloudConfig: CloudEngineConfig = CloudEngineConfig()
@@ -232,6 +246,20 @@ class GarenaHttpClient(
 
     fun getCloudConfig(): CloudEngineConfig = cloudConfig
 
+    fun clearCaches() {
+        dnsCache.clear()
+        versionCache.clear()
+        verCfgSignCache.clear()
+    }
+
+    fun checkEndpointHealth(): String {
+        val gopHost = hostFromUrl(normalizedGopBase(), "100067.connect.garena.com")
+        val loginHost = hostFromUrl(cloudConfig.loginUrl, "loginbp.ppmainecoonghj.com")
+        val gopIp = runCatching { systemFirstDns.lookup(gopHost).firstOrNull()?.hostAddress }.getOrNull() ?: "ERR"
+        val loginIp = runCatching { systemFirstDns.lookup(loginHost).firstOrNull()?.hostAddress }.getOrNull() ?: "ERR"
+        return "$gopHost->$gopIp | $loginHost->$loginIp"
+    }
+
     private fun emitDiag(message: String, isError: Boolean = false) {
         diagListener?.invoke(message, isError)
     }
@@ -334,12 +362,15 @@ class GarenaHttpClient(
         DeviceTemplate("Samsung", "samsung SM-A155F", "Mali-G57 MC2", "OpenGL ES 3.2 v1.r38p1", "Android OS 14 / API-34 (UP1A.231005.007)", 2340, 1080, "295", 5586, "ARM64 FP ASIMD AES | 2200 | 8")
     )
 
-    private val userAgents = listOf(
-        "GarenaMSDK/4.0.44(Redmi Note 12 Pro;Android 13;bn;BD;app 1.132.21 2019121229;)",
-        "GarenaMSDK/4.0.44(Samsung SM-M135F;Android 13;bn;BD;app 1.132.21 2019121229;)",
-        "GarenaMSDK/4.0.44(Realme RMX3630;Android 12;bn;BD;app 1.132.21 2019121229;)",
-        "GarenaMSDK/4.0.44(OnePlus CPH2411;Android 13;en;BD;app 1.132.21 2019121229;)"
-    )
+    private fun randomMsdkUserAgent(region: String, appVer: String = GarenaProto.DEFAULT_IND_GAME_VERSION): String {
+        val v = appVer.ifBlank { GarenaProto.DEFAULT_IND_GAME_VERSION }
+        return if (region.equals("IND", ignoreCase = true) || region.equals("IN", ignoreCase = true)) {
+            val dev = listOf("SM-A155F", "SM-S918B", "OnePlus 11", "Xiaomi 13 Pro")[rng.nextInt(4)]
+            "GarenaMSDK/4.0.44($dev ;Android 14;hi;IND;app $v 2019118525;)"
+        } else {
+            "GarenaMSDK/4.0.44(HONOR LGN-LX2 ;Android 15;bn;BD;app $v 2019118525;)"
+        }
+    }
 
     fun fetchVersionConfig(region: String): VersionConfig {
         val reg = region.uppercase().ifBlank { "BD" }
@@ -448,89 +479,152 @@ class GarenaHttpClient(
         devProfile: JSONObject
     ): Pair<ByteArray, ByteArray> {
         val regUpper = region.uppercase().ifBlank { "BD" }
-        val platInt = platform.toIntOrNull() ?: 4
-        val utcFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US).apply {
-            timeZone = TimeZone.getTimeZone("UTC")
-        }
+        val isInd = regUpper == "IND" || regUpper == "IN"
+        val utcFmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         val nowStr = utcFmt.format(Date())
-        val areas = regionalAreas[regUpper] ?: regionalAreas["BD"]!!
-        val (city, state) = areas[rng.nextInt(areas.size)]
-        val isInd = regUpper == "IND"
-        val isArm64 = devProfile.optString("processor_details", "ARM64").contains("ARM64", ignoreCase = true)
-
-        val f = linkedMapOf<Int, Any>(
-            3 to nowStr,
-            4 to "free fire",
-            5 to if (platform == "1" || platform == "4") 1 else platInt,
-            7 to gameVersion,
-            8 to devProfile.optString("system_software", "Android OS 13 / API-33 (TP1A.220624.014)"),
-            9 to "Handheld",
-            11 to "WIFI",
-            12 to devProfile.optInt("screen_width", 2340),
-            13 to devProfile.optInt("screen_height", 1080),
-            14 to devProfile.optString("screen_dpi", "400"),
-            15 to devProfile.optString("processor_details", "ARM64 FP ASIMD AES | 2304 | 8"),
-            16 to devProfile.optInt("memory", 5602),
-            17 to devProfile.optString("gpu_renderer", "Adreno (TM) 618"),
-            18 to devProfile.optString("gpu_version", "OpenGL ES 3.2"),
-            19 to devProfile.optString("unique_device_id", "Google|${UUID.randomUUID()}"),
-            20 to devProfile.optString("client_ip", "103.145.210.140"),
-            21 to langCode,
-            22 to openId,
-            23 to platform,
-            24 to "Handheld",
-            25 to devProfile.optString("model", "Xiaomi POCO X3"),
-            26 to regUpper,
-            29 to accessToken,
-            30 to 1,
-            42 to "WIFI",
-            57 to "7428b253defc164018c604a1ebbfebdf",
-            60 to if (isInd) 108009 else 107339,
-            61 to if (isInd) 3859 else 98183,
-            62 to if (isInd) 5023 else 2477,
-            63 to 673,
-            64 to if (isInd) 3987 else 98311,
-            65 to if (isInd) 108009 else 107339,
-            66 to if (isInd) 3987 else 98311,
-            67 to if (isInd) 108009 else 107339,
-            73 to 2,
-            74 to if (isInd) "/data/app/com.garena.game.ffi/lib/arm64" else "/data/app/com.dts.freefireth/lib/arm64",
-            76 to if (isInd) 3 else 1,
-            77 to "b8e0cd5e295eee42f5860d3c86e483dd|/data/app/com.dts.freefireth/base.apk",
-            78 to 3,
-            79 to if (isArm64) 2 else 1,
-            81 to if (isArm64) "64" else "32",
-            83 to if (isInd) "2019121269" else GarenaProto.DEFAULT_VERSION_CODE,
-            85 to 3,
-            86 to "OpenGLES2",
-            87 to 4095,
-            88 to platInt,
-            90 to city,
-            91 to state,
-            92 to Random.nextInt(5000, 9500),
-            93 to "android",
-            94 to "KqsHTwUcsotzm7T5wpHoa7zprR/0nb96MPMDflVhet3xaqMVtM9nR8cyff0bn0DL/AqN+M57YFwW+60+kUocBgoAwICMqslgRX9NHghmHqoVcF9O",
-            95 to 111207,
-            96 to "{\"cur_rate\":[50,30,60,90,120],\"support_etc2\":false}",
-            97 to 1,
-            98 to 1,
-            99 to platform,
-            100 to platform,
-            102 to GarenaProto.FIELD_102_BYTES,
-            104 to if (isInd) 11921 else 25589,
-            105 to 1,
-            106 to if (isInd) {
-                "https://dl-tata.freefireind.in/live/ABHotUpdates/|https://core-tata.freefireind.in/live/ABHotUpdates/|dff941d41e6e3a9e76f05ed71fdc8d87"
-            } else {
-                "https://dl-bs.ggpolarbear.com/live/ABHotUpdates/|https://core-bs.ggpolarbear.com/live/ABHotUpdates/|a4332cb1c1a84e51dd77441e4856ed5a"
-            },
-            107 to (verCfgSignCache[regUpper] ?: GarenaProto.DEFAULT_VERCFG_SIGN)
+        val uniqueDevId = devProfile.optString("unique_device_id", "Google|${UUID.randomUUID()}")
+        val clientIp = devProfile.optString(
+            "client_ip",
+            if (isInd) "103.212.144.10" else "103.145.210.140"
         )
-        val majorLoginBytes = GarenaProto.aesEncrypt(GarenaProto.createProto(f, sortKeys = true))
+
+        val f = if (isInd) {
+            linkedMapOf<Int, Any>(
+                3 to nowStr,
+                4 to "free fire",
+                5 to 1,
+                7 to gameVersion.ifBlank { GarenaProto.DEFAULT_IND_GAME_VERSION },
+                8 to "Android OS 14 / API-34 (UP1A.231005.007/E156BXXS6AYD4)",
+                9 to "Handheld",
+                10 to "airtel",
+                11 to "CarrierDataNetwork",
+                12 to 2340,
+                13 to 1080,
+                14 to "295",
+                15 to "ARM64 FP ASIMD AES | 2200 | 8",
+                16 to 5586,
+                17 to "Mali-G57 MC2",
+                18 to "OpenGL ES 3.2 v1.r38p1",
+                19 to uniqueDevId,
+                20 to clientIp,
+                21 to "en",
+                22 to openId,
+                23 to "4",
+                24 to "Handheld",
+                25 to "samsung SM-A155F",
+                26 to "IND",
+                29 to accessToken,
+                30 to 1,
+                41 to "airtel",
+                42 to "4G",
+                57 to "7428b253defc164018c604a1ebbfebdf",
+                60 to 108009,
+                61 to 3859,
+                62 to 5023,
+                64 to 3987,
+                65 to 108009,
+                66 to 3987,
+                67 to 108009,
+                70 to 4,
+                73 to 3,
+                74 to "/data/app/~~OlJmIW-Yzl-44x2WnJP4Nw==/com.garena.game.ffi-_eDk_pQQMiFk1YUeqwJBvQ==/lib/arm64",
+                76 to 3,
+                77 to "dd9d4c174e0472d34b7fd34bd5924bc9|/data/app/~~OlJmIW-Yzl-44x2WnJP4Nw==/com.garena.game.ffi-_eDk_pQQMiFk1YUeqwJBvQ==/base.apk",
+                78 to 3,
+                79 to 2,
+                81 to "64",
+                83 to "2019121269",
+                85 to 3,
+                86 to "OpenGLES2",
+                87 to 8191,
+                88 to 4,
+                90 to "Coimbatore",
+                91 to "TN",
+                92 to 9570,
+                93 to "android",
+                94 to "KqsHT54jON6bxITmlrRyOrXWBqKqZ4BoqPzT/mhtriAfRt2dt7gC8pnAJfj11alcEUA5sD8BshSYQhxXT9RFmU6YzcI1FKK4MwxJcF4+kvelPD1H",
+                95 to 111207,
+                96 to "{\"cur_rate\":null,\"support_etc2\":false}",
+                97 to 1,
+                99 to "4",
+                100 to "4",
+                104 to 11921,
+                105 to 1,
+                106 to "https://dl-tata.freefireind.in/live/ABHotUpdates/|https://core-tata.freefireind.in/live/ABHotUpdates/|dff941d41e6e3a9e76f05ed71fdc8d87",
+                107 to (verCfgSignCache[regUpper] ?: "1.6168622e0868ddbd")
+            )
+        } else {
+            linkedMapOf<Int, Any>(
+                3 to nowStr,
+                4 to "free fire",
+                5 to 1,
+                7 to gameVersion.ifBlank { GarenaProto.DEFAULT_GAME_VERSION },
+                8 to "Android OS 15 / API-35 (HONORLGN-L42/9.0.0.226C636E10R2P2)",
+                9 to "Handheld",
+                10 to "airtel",
+                11 to "CarrierDataNetwork",
+                12 to 1610,
+                13 to 720,
+                14 to "272",
+                15 to "ARM64 FP ASIMD AES | 5606 | 8",
+                16 to 7659,
+                17 to "Adreno (TM) 610",
+                18 to "OpenGL ES 3.2 V@0615.98 (GIT@0c393b63cf, I94e2bd5684, 1746191168) (Date:05/02/25)",
+                19 to uniqueDevId,
+                20 to clientIp,
+                21 to if (langCode == "bn") "en" else langCode,
+                22 to openId,
+                23 to "8",
+                24 to "Handheld",
+                25 to "HONOR LGN-LX2",
+                26 to "BD",
+                29 to accessToken,
+                30 to 1,
+                41 to "airtel",
+                42 to "2G",
+                57 to "7428b253defc164018c604a1ebbfebdf",
+                60 to 105308,
+                61 to 77339,
+                62 to 2425,
+                64 to 77467,
+                65 to 105308,
+                66 to 77467,
+                67 to 105308,
+                73 to 2,
+                74 to "/data/app/~~vedwAbbHwtiShSYZg7WYSg==/com.dts.freefireth-wUl0d9zHDdl9ByuesHW2xQ==/lib/arm64",
+                76 to 1,
+                77 to "b8e0cd5e295eee42f5860d3c86e483dd|/data/app/~~vedwAbbHwtiShSYZg7WYSg==/com.dts.freefireth-wUl0d9zHDdl9ByuesHW2xQ==/base.apk",
+                78 to 3,
+                79 to 2,
+                81 to "64",
+                83 to GarenaProto.DEFAULT_VERSION_CODE,
+                85 to 3,
+                86 to "OpenGLES2",
+                87 to 4095,
+                88 to 8,
+                90 to "Dhaka",
+                91 to "C",
+                92 to 8275,
+                93 to "android",
+                94 to "KqsHTykz1XBsfccARJSxYfdKw6dK6AInm/WiC1b9HlKGY07MKTY1Ox4IlqPSh0HL7zhh8rOXQaA5iQO8RQnaFYqWqVMogItwQCHAtpYtwIyhWJzQ",
+                95 to 111207,
+                96 to "{\"cur_rate\":[60,90,120],\"support_etc2\":false}",
+                97 to 1,
+                99 to "4",
+                100 to "4",
+                102 to GarenaProto.FIELD_102_BD_BYTES,
+                103 to 1,
+                104 to 44246,
+                105 to 1,
+                106 to "https://dl-bs.ggpolarbear.com/live/ABHotUpdates/|https://core-bs.ggpolarbear.com/live/ABHotUpdates/|ac2c27398b1d5d95a4b6b6e04fa94066",
+                107 to (verCfgSignCache[regUpper] ?: "1.7808b26c4b1c200c")
+            )
+        }
+        val majorLoginBytes = GarenaProto.aesEncrypt(GarenaProto.createProto(f))
 
         f[99] = "0"
         f[103] = 1
-        val getLoginDataBytes = GarenaProto.aesEncrypt(GarenaProto.createProto(f, sortKeys = true))
+        val getLoginDataBytes = GarenaProto.aesEncrypt(GarenaProto.createProto(f))
         return majorLoginBytes to getLoginDataBytes
     }
 
@@ -579,6 +673,7 @@ class GarenaHttpClient(
                             val at = json.optString("access_token", "")
                             val pf = json.opt("platform")?.toString() ?: "4"
                             if (oid.isNotBlank() && at.isNotBlank()) {
+                                proxyManager.markProxySuccess(route)
                                 return@use GrantOutcome.Ok(oid, at, pf)
                             }
                             val ec = json.optLong("error_code", json.optLong("code", json.optLong("errno", 0L)))
@@ -588,6 +683,7 @@ class GarenaHttpClient(
                             }
                             lastErr = "token err $ec ${em.take(40)}"
                         } else {
+                            proxyManager.markProxyFailed(route)
                             lastErr = "HTTP ${resp.code} ${body.take(50)}"
                         }
                         null
@@ -595,10 +691,11 @@ class GarenaHttpClient(
                 }
                 if (outcome != null) return outcome
             } catch (e: Exception) {
+                proxyManager.markProxyFailed(route)
                 lastErr = "${e.javaClass.simpleName}: ${e.localizedMessage?.take(60) ?: "err"}"
             }
             try {
-                Thread.sleep(350L)
+                Thread.sleep(retryBackoffMs.coerceAtLeast(300L))
             } catch (_: InterruptedException) {
                 return GrantOutcome.Failed
             }
@@ -607,99 +704,97 @@ class GarenaHttpClient(
         return GrantOutcome.Failed
     }
 
-    private fun registerGuestUid(password: String, releaseVersion: String): String? {
+    private fun registerGuestUid(
+        password: String,
+        releaseVersion: String,
+        region: String,
+        appVersion: String
+    ): GuestUidResult {
         val base = normalizedGopBase()
         val url = "$base/api/v2/oauth/guest:register"
         val host = hostFromUrl(url, "100067.connect.garena.com")
-        val primaryJson = """{"password":"$password","app_id":${GarenaProto.APP_ID},"client_type":2,"source":2}"""
-        val altJson = """{"app_id":${GarenaProto.APP_ID},"client_type":2,"password":"$password","source":2}"""
+        val jsonPayload = """{"app_id":${GarenaProto.APP_ID},"client_type":2,"password":"$password","source":2}"""
+        val sig = GarenaProto.hmacSha256Hex(jsonPayload)
         val routes = proxyManager.candidateRoutes()
         var lastDiag = "no response"
+        var sawRateLimit = false
 
-        for (attempt in 0 until maxOf(3, routes.size + 1)) {
-            val route = routes[attempt % routes.size]
-            val useAlt = attempt % 2 == 1
-            val jsonPayload = if (useAlt) altJson else primaryJson
-            val sig = GarenaProto.hmacSha256Hex(jsonPayload)
+        for (route in routes) {
             try {
-                val uid = withRoute(route) { client ->
-                    val builder = Request.Builder()
+                val outcome = withRoute(route) { client ->
+                    val req = Request.Builder()
                         .url(url)
                         .header("Host", host)
                         .header("Accept", "application/json")
-                        .header("User-Agent", userAgents[rng.nextInt(userAgents.size)])
-                        .header("X-GA-SV", GarenaProto.GA_SV)
-                        .header("ReleaseVersion", releaseVersion)
+                        .header("Accept-Encoding", "gzip")
+                        .header("User-Agent", randomMsdkUserAgent(region, appVersion))
+                        .header("Cookie", DATADOME_COOKIE)
                         .header("Authorization", "Signature $sig")
-                    if (useAlt) {
-                        builder.header("Cookie", DATADOME_COOKIE)
-                    }
-                    val req = builder
-                        .post(jsonPayload.toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
+                        .post(jsonPayload.toByteArray(Charsets.UTF_8).toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
                     client.newCall(req).execute().use { resp ->
                         val body = resp.body?.string() ?: ""
+                        if (resp.code == 429 || resp.code == 503) {
+                            sawRateLimit = true
+                            proxyManager.markProxyFailed(route)
+                            lastDiag = "HTTP ${resp.code} rate-limit via ${route?.maskedDisplay() ?: "Direct"}"
+                            return@use null
+                        }
                         if (resp.isSuccessful) {
                             val j = JSONObject(body.ifBlank { "{}" })
+                            val code = j.optInt("code", 0)
                             val parsedUid = j.optJSONObject("data")?.opt("uid")?.toString()
                                 ?: j.opt("uid")?.toString()
-                            if (!parsedUid.isNullOrBlank() && parsedUid != "null") {
-                                return@use parsedUid
+                            if (code == 0 && !parsedUid.isNullOrBlank() && parsedUid != "null") {
+                                proxyManager.markProxySuccess(route)
+                                return@use GuestUidResult.Ok(parsedUid)
                             }
-                            lastDiag = "HTTP 200 missing uid (${body.take(80)})"
+                            lastDiag = "code=$code (${body.take(80)})"
                         } else {
+                            proxyManager.markProxyFailed(route)
                             lastDiag = "HTTP ${resp.code} via ${route?.maskedDisplay() ?: "Direct"} (${body.take(70)})"
                         }
                         null
                     }
                 }
-                if (uid != null) return uid
+                if (outcome != null) return outcome
             } catch (e: Exception) {
+                proxyManager.markProxyFailed(route)
                 lastDiag = "${e.javaClass.simpleName} via ${route?.maskedDisplay() ?: "Direct"}: ${e.localizedMessage?.take(70) ?: "err"}"
             }
-            Thread.sleep(250L)
         }
         emitDiag("guest:register failed ($lastDiag)", true)
-        return null
+        return if (sawRateLimit) GuestUidResult.RateLimited(lastDiag) else GuestUidResult.Error(lastDiag)
     }
 
-    private fun grantTokenV2(uid: Long, password: String, releaseVersion: String): GrantOutcome.Ok? {
+    private fun grantTokenV2(
+        uid: Long,
+        password: String,
+        releaseVersion: String,
+        region: String,
+        appVersion: String,
+        devId: String
+    ): GrantOutcome.Ok? {
         val base = normalizedGopBase()
         val url = "$base/api/v2/oauth/guest/token:grant"
         val host = hostFromUrl(url, "100067.connect.garena.com")
-        val jsonPrimary = JSONObject().apply {
-            put("uid", uid)
-            put("password", password)
-            put("client_id", GarenaProto.APP_ID)
-            put("client_secret", GarenaProto.HEX_KEY)
-            put("client_type", 2)
-            put("response_type", "token")
-        }.toString()
-        val devId = "02-${UUID.randomUUID()}"
-        val jsonSigned = """{"client_id":${GarenaProto.APP_ID},"client_secret":"${GarenaProto.HEX_KEY}","client_type":2,"device_id":"$devId","password":"$password","response_type":"token","uid":$uid}"""
-
+        val payload = """{"client_id":${GarenaProto.APP_ID},"client_secret":"${GarenaProto.HEX_KEY}","client_type":2,"device_id":"$devId","password":"$password","response_type":"token","uid":$uid}"""
+        val sig = GarenaProto.hmacSha256Hex(payload)
         val routes = proxyManager.candidateRoutes()
         var lastDiag = "no response"
 
-        for (attempt in 0 until maxOf(3, routes.size + 1)) {
-            val route = routes[attempt % routes.size]
-            val useSigned = attempt % 2 == 1
-            val payload = if (useSigned) jsonSigned else jsonPrimary
+        for (route in routes) {
             try {
                 val granted = withRoute(route) { client ->
-                    val builder = Request.Builder()
+                    val req = Request.Builder()
                         .url(url)
                         .header("Host", host)
                         .header("Accept", "application/json")
-                        .header("User-Agent", userAgents[rng.nextInt(userAgents.size)])
-                        .header("X-GA-SV", GarenaProto.GA_SV)
-                        .header("ReleaseVersion", releaseVersion)
-                    if (useSigned) {
-                        builder.header("Cookie", DATADOME_COOKIE)
-                        builder.header("Authorization", "Signature ${GarenaProto.hmacSha256Hex(payload)}")
-                    }
-                    val req = builder
-                        .post(payload.toByteArray(Charsets.UTF_8).toRequestBody("application/json".toMediaType()))
+                        .header("Accept-Encoding", "gzip")
+                        .header("User-Agent", randomMsdkUserAgent(region, appVersion))
+                        .header("Cookie", DATADOME_COOKIE)
+                        .header("Authorization", "Signature $sig")
+                        .post(payload.toByteArray(Charsets.UTF_8).toRequestBody("application/json; charset=utf-8".toMediaType()))
                         .build()
                     client.newCall(req).execute().use { resp ->
                         val body = resp.body?.string() ?: ""
@@ -710,10 +805,12 @@ class GarenaHttpClient(
                             val at = data.optString("access_token", "")
                             val pf = data.opt("platform")?.toString() ?: "4"
                             if (oid.isNotBlank() && at.isNotBlank()) {
+                                proxyManager.markProxySuccess(route)
                                 return@use GrantOutcome.Ok(oid, at, pf)
                             }
-                            lastDiag = "HTTP 200 empty token (${body.take(80)})"
+                            lastDiag = "HTTP 200 code=${j.optInt("code", -1)} (${body.take(80)})"
                         } else {
+                            proxyManager.markProxyFailed(route)
                             lastDiag = "HTTP ${resp.code} via ${route?.maskedDisplay() ?: "Direct"} (${body.take(70)})"
                         }
                         null
@@ -721,11 +818,12 @@ class GarenaHttpClient(
                 }
                 if (granted != null) return granted
             } catch (e: Exception) {
+                proxyManager.markProxyFailed(route)
                 lastDiag = "${e.javaClass.simpleName} via ${route?.maskedDisplay() ?: "Direct"}: ${e.localizedMessage?.take(70) ?: "err"}"
             }
-            Thread.sleep(200L)
         }
         emitDiag("guest/token:grant failed ($lastDiag)", true)
+        lastRegistrationError = "token:grant failed ($lastDiag)"
         return null
     }
 
@@ -736,11 +834,25 @@ class GarenaHttpClient(
         name: String,
         gameVersion: String,
         loginUrl: String,
-        lang: String
+        lang: String,
+        region: String
     ): MajorRegisterStatus {
         val url = "${loginUrl.trimEnd('/')}/MajorRegister"
         val host = hostFromUrl(url, "loginbp.ppmainecoonghj.com")
-        val fieldsPrimary = linkedMapOf<Int, Any>(
+        val fieldsMini = linkedMapOf<Int, Any>(
+            1 to name,
+            2 to accessToken,
+            3 to openId,
+            5 to 102000007,
+            6 to 4,
+            7 to 1,
+            13 to 1,
+            14 to GarenaProto.encodeOpenIdKeystream(openId),
+            15 to lang,
+            16 to 1,
+            22 to GarenaProto.MINI_FIELD_22_BLOB
+        )
+        val fieldsAlt = linkedMapOf<Int, Any>(
             1 to name,
             2 to accessToken,
             3 to openId,
@@ -755,47 +867,33 @@ class GarenaHttpClient(
             21 to 1,
             22 to GarenaProto.FIELD_22_BLOB
         )
-        val fieldsFallback = linkedMapOf<Int, Any>(
-            1 to name,
-            2 to accessToken,
-            3 to openId,
-            5 to 102000007,
-            6 to 4,
-            7 to 1,
-            13 to 1,
-            14 to GarenaProto.encodeOpenIdKeystream(openId),
-            15 to lang,
-            16 to 1,
-            22 to GarenaProto.FIELD_22_BLOB
-        )
-        val payloadPrimary = GarenaProto.aesEncrypt(GarenaProto.createProto(fieldsPrimary, sortKeys = true))
-        val payloadFallback = GarenaProto.aesEncrypt(GarenaProto.createProto(fieldsFallback, sortKeys = true))
-
+        val payloadMini = GarenaProto.aesEncrypt(GarenaProto.createProto(fieldsMini))
+        val payloadAlt = GarenaProto.aesEncrypt(GarenaProto.createProto(fieldsAlt))
+        val ua = randomMsdkUserAgent(region, gameVersion)
         val routes = proxyManager.candidateRoutes()
         var lastDiag = "no response"
 
-        for (attempt in 0 until maxOf(2, routes.size)) {
-            val route = routes[attempt % routes.size]
-            val useFallback = attempt % 2 == 1
-            val payload = if (useFallback) payloadFallback else payloadPrimary
-            val authHeader = if (useFallback) "Bearer $accessToken" else "Bearer "
+        for ((idx, route) in routes.withIndex()) {
+            val payload = if (idx % 2 == 0) payloadMini else payloadAlt
             try {
                 val status = withRoute(route) { client ->
                     val req = Request.Builder()
                         .url(url)
                         .header("Host", host)
                         .header("Accept", "*/*")
-                        .header("Authorization", authHeader)
+                        .header("Accept-Encoding", "deflate, gzip")
+                        .header("Authorization", "Bearer $accessToken")
                         .header("ReleaseVersion", releaseVersion)
-                        .header("User-Agent", "UnityPlayer/${GarenaProto.UNITY_VERSION} (UnityWebRequest/1.0, libcurl/8.5.0-DEV)")
+                        .header("User-Agent", ua)
                         .header("X-GA", "v1 1")
                         .header("X-GA-SV", (System.currentTimeMillis() / 1000L).toString())
                         .header("X-Unity-Version", GarenaProto.UNITY_VERSION)
-                        .post(payload.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                        .post(payload.toRequestBody("application/octet-stream".toMediaType()))
                         .build()
                     client.newCall(req).execute().use { resp ->
                         val body = resp.body?.string() ?: ""
                         if (resp.isSuccessful) {
+                            proxyManager.markProxySuccess(route)
                             MajorRegisterStatus.OK
                         } else if (body.contains("BR_ACCOUNT_DIRTY_NAME", ignoreCase = true)) {
                             lastDiag = "dirty nickname '$name'"
@@ -808,11 +906,12 @@ class GarenaHttpClient(
                 }
                 if (status != null) return status
             } catch (e: Exception) {
+                proxyManager.markProxyFailed(route)
                 lastDiag = "${e.javaClass.simpleName}: ${e.localizedMessage?.take(70) ?: "err"}"
             }
-            Thread.sleep(150L)
         }
         emitDiag("MajorRegister failed ($lastDiag)", true)
+        lastRegistrationError = "MajorRegister ($lastDiag)"
         return MajorRegisterStatus.FAILED
     }
 
@@ -827,28 +926,33 @@ class GarenaHttpClient(
         val banned: Boolean = false
     )
 
-    private fun sendMajorLogin(payload: ByteArray, loginUrl: String, releaseVersion: String): MajorLoginParsed? {
+    private fun sendMajorLogin(
+        payload: ByteArray,
+        loginUrl: String,
+        releaseVersion: String,
+        userAgent: String
+    ): MajorLoginParsed? {
         val url = "${loginUrl.trimEnd('/')}/MajorLogin"
         val host = hostFromUrl(url, "loginbp.ppmainecoonghj.com")
         val offsets = listOf(0, 64, 48, 32, 80, 16, 128, 8, 96, 60, 56, 40, 24, 20, 12, 4)
         val routes = proxyManager.candidateRoutes()
         var lastDiag = "no response"
 
-        for (attempt in 0 until maxOf(3, routes.size + 1)) {
-            val route = routes[attempt % routes.size]
+        for (route in routes) {
             try {
                 val parsed = withRoute(route) { client ->
                     val req = Request.Builder()
                         .url(url)
                         .header("Host", host)
                         .header("Accept", "*/*")
-                        .header("Authorization", "Bearer ")
+                        .header("Accept-Encoding", "deflate, gzip")
+                        .header("Authorization", "Bearer")
                         .header("ReleaseVersion", releaseVersion)
-                        .header("User-Agent", "UnityPlayer/${GarenaProto.UNITY_VERSION} (UnityWebRequest/1.0, libcurl/8.5.0-DEV)")
+                        .header("User-Agent", userAgent)
                         .header("X-GA", "v1 1")
                         .header("X-GA-SV", (System.currentTimeMillis() / 1000L).toString())
                         .header("X-Unity-Version", GarenaProto.UNITY_VERSION)
-                        .post(payload.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                        .post(payload.toRequestBody("application/octet-stream".toMediaType()))
                         .build()
                     client.newCall(req).execute().use { resp ->
                         val raw = resp.body?.bytes() ?: ByteArray(0)
@@ -884,6 +988,7 @@ class GarenaHttpClient(
                             JWT_REGEX.find(latin)?.value.orEmpty()
                         }
                         if (jwt.isNotBlank()) {
+                            proxyManager.markProxySuccess(route)
                             val accId = best?.get(1)?.firstOrNull()?.varint ?: 0L
                             val srvUrl = best?.get(10)?.firstOrNull()?.asString().orEmpty()
                             val reg = best?.get(2)?.firstOrNull()?.asString().orEmpty()
@@ -900,31 +1005,80 @@ class GarenaHttpClient(
                 }
                 if (parsed != null) return parsed
             } catch (e: Exception) {
+                proxyManager.markProxyFailed(route)
                 lastDiag = "${e.javaClass.simpleName}: ${e.localizedMessage?.take(70) ?: "err"}"
             }
-            Thread.sleep(150L)
         }
         emitDiag("MajorLogin failed ($lastDiag)", true)
+        lastRegistrationError = "MajorLogin ($lastDiag)"
         return null
     }
 
-    private fun chooseRegion(region: String, jwtToken: String, loginUrl: String, releaseVersion: String): Boolean {
+    private fun chooseRegion(
+        region: String,
+        jwtToken: String,
+        loginUrl: String,
+        releaseVersion: String,
+        userAgent: String
+    ): Boolean {
         val url = "${loginUrl.trimEnd('/')}/ChooseRegion"
         val host = hostFromUrl(url, "loginbp.ppmainecoonghj.com")
-        val payload = GarenaProto.aesEncrypt(GarenaProto.createProto(mapOf(1 to region.uppercase())))
+        val aliases = if (region.equals("IND", ignoreCase = true)) listOf("IND", "IN") else listOf(region.uppercase())
+        for (regTry in aliases) {
+            val payload = GarenaProto.aesEncrypt(GarenaProto.createProto(mapOf(1 to regTry)))
+            for (route in proxyManager.candidateRoutes().take(2)) {
+                val ok = runCatching {
+                    withRoute(route) { client ->
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("Host", host)
+                            .header("Accept", "*/*")
+                            .header("Accept-Encoding", "deflate, gzip")
+                            .header("Authorization", "Bearer $jwtToken")
+                            .header("ReleaseVersion", releaseVersion)
+                            .header("User-Agent", userAgent)
+                            .header("X-GA", "v1 1")
+                            .header("X-GA-SV", (System.currentTimeMillis() / 1000L).toString())
+                            .header("X-Unity-Version", GarenaProto.UNITY_VERSION)
+                            .post(payload.toRequestBody("application/octet-stream".toMediaType()))
+                            .build()
+                        client.newCall(req).execute().use { it.isSuccessful }
+                    }
+                }.getOrDefault(false)
+                if (ok) return true
+            }
+        }
+        return false
+    }
+
+    private fun sendEncryptedClientPost(
+        url: String,
+        jwtToken: String,
+        releaseVersion: String,
+        encryptedPayload: ByteArray,
+        useClientUnity2022: Boolean = true
+    ): Boolean {
+        val host = hostFromUrl(url, "clientbp.ppmainecoonghj.com")
+        val unityVer = if (useClientUnity2022) GarenaProto.UNITY_CLIENT_VERSION else GarenaProto.UNITY_VERSION
+        val ua = "UnityPlayer/$unityVer (UnityWebRequest/1.0, libcurl/8.5.0-DEV)"
         for (route in proxyManager.candidateRoutes().take(2)) {
             val ok = runCatching {
                 withRoute(route) { client ->
-                    val req = Request.Builder()
+                    val builder = Request.Builder()
                         .url(url)
                         .header("Host", host)
+                        .header("Accept", "*/*")
+                        .header("Accept-Encoding", "deflate, gzip")
                         .header("Authorization", "Bearer $jwtToken")
                         .header("ReleaseVersion", releaseVersion)
-                        .header("User-Agent", "UnityPlayer/${GarenaProto.UNITY_VERSION} (UnityWebRequest/1.0, libcurl/8.5.0-DEV)")
+                        .header("User-Agent", ua)
                         .header("X-GA", "v1 1")
-                        .header("X-GA-SV", (System.currentTimeMillis() / 1000L).toString())
-                        .header("X-Unity-Version", GarenaProto.UNITY_VERSION)
-                        .post(payload.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                        .header("X-Unity-Version", unityVer)
+                    if (!useClientUnity2022) {
+                        builder.header("X-GA-SV", (System.currentTimeMillis() / 1000L).toString())
+                    }
+                    val req = builder
+                        .post(encryptedPayload.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
                         .build()
                     client.newCall(req).execute().use { it.isSuccessful }
                 }
@@ -934,29 +1088,9 @@ class GarenaHttpClient(
         return false
     }
 
-    private fun sendPostProto(url: String, jwtToken: String, releaseVersion: String, protoMap: Map<Int, Any>): Boolean {
+    private fun sendPostProto(url: String, jwtToken: String, releaseVersion: String, protoMap: Map<Int, Any>, useClientUnity2022: Boolean = true): Boolean {
         val payload = GarenaProto.aesEncrypt(GarenaProto.createProto(protoMap))
-        val host = hostFromUrl(url, "clientbp.ppmainecoonghj.com")
-        for (route in proxyManager.candidateRoutes().take(2)) {
-            val ok = runCatching {
-                withRoute(route) { client ->
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("Host", host)
-                        .header("Authorization", "Bearer $jwtToken")
-                        .header("ReleaseVersion", releaseVersion)
-                        .header("User-Agent", "UnityPlayer/${GarenaProto.UNITY_VERSION} (UnityWebRequest/1.0, libcurl/8.5.0-DEV)")
-                        .header("X-GA", "v1 1")
-                        .header("X-GA-SV", (System.currentTimeMillis() / 1000L).toString())
-                        .header("X-Unity-Version", GarenaProto.UNITY_VERSION)
-                        .post(payload.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
-                        .build()
-                    client.newCall(req).execute().use { it.isSuccessful }
-                }
-            }.getOrDefault(false)
-            if (ok) return true
-        }
-        return false
+        return sendEncryptedClientPost(url, jwtToken, releaseVersion, payload, useClientUnity2022)
     }
 
     data class LoginDataParsed(
@@ -965,14 +1099,16 @@ class GarenaHttpClient(
         val exp: Int,
         val likes: Int,
         val functionalAddrs: String,
-        val informationalAddrs: String
+        val informationalAddrs: String,
+        val fallbackAccountId: Long = 0L
     )
 
     fun getLoginData(
         payload: ByteArray,
         jwtToken: String,
         serverUrl: String,
-        releaseVersion: String
+        releaseVersion: String,
+        userAgent: String
     ): LoginDataParsed? {
         val normalizedServer = if (serverUrl.startsWith("http://") || serverUrl.startsWith("https://")) {
             serverUrl
@@ -990,14 +1126,14 @@ class GarenaHttpClient(
                         .url(url)
                         .header("Host", host)
                         .header("Accept", "*/*")
+                        .header("Accept-Encoding", "deflate, gzip")
                         .header("Authorization", "Bearer $jwtToken")
                         .header("ReleaseVersion", releaseVersion)
-                        .header("User-Agent", "UnityPlayer/${GarenaProto.UNITY_VERSION} (UnityWebRequest/1.0, libcurl/8.5.0-DEV)")
+                        .header("User-Agent", userAgent)
                         .header("X-GA", "v1 1")
                         .header("X-GA-SV", (System.currentTimeMillis() / 1000L).toString())
                         .header("X-Unity-Version", GarenaProto.UNITY_VERSION)
-                        .header("X-EP-Counter", "1")
-                        .post(payload.toRequestBody("application/x-www-form-urlencoded".toMediaType()))
+                        .post(payload.toRequestBody("application/octet-stream".toMediaType()))
                         .build()
                     client.newCall(req).execute().use { resp ->
                         val raw = resp.body?.bytes() ?: return@use null
@@ -1005,7 +1141,7 @@ class GarenaHttpClient(
                         for (off in offsets) {
                             if (off >= raw.size) continue
                             val cand = GarenaProto.decodeProtobufRaw(raw.copyOfRange(off, raw.size))
-                            val hasStats = cand.containsKey(6) || cand.containsKey(7) || cand.containsKey(14)
+                            val hasStats = cand.containsKey(6) || cand.containsKey(7) || cand.containsKey(14) || cand.containsKey(1)
                             if (cand.size >= 3 && hasStats) {
                                 val nick = cand[4]?.firstOrNull()?.asPrintableString().orEmpty()
                                 val lvl = (cand[6]?.firstOrNull()?.varint ?: 2L).toInt().coerceAtLeast(1)
@@ -1015,7 +1151,8 @@ class GarenaHttpClient(
                                     ?: "202.81.106.94:39699"
                                 val infoAddr = cand[32]?.firstOrNull()?.asPrintableString()?.ifBlank { null }
                                     ?: "202.81.106.13:39801"
-                                return@use LoginDataParsed(nick, lvl, exp, likes, funcAddr, infoAddr)
+                                val fbAcc = cand[1]?.firstOrNull()?.varint ?: cand[5]?.firstOrNull()?.varint ?: 0L
+                                return@use LoginDataParsed(nick, lvl, exp, likes, funcAddr, infoAddr, fbAcc)
                             }
                         }
                         null
@@ -1027,32 +1164,78 @@ class GarenaHttpClient(
         return null
     }
 
+    private fun extractAccountIdFromJwt(jwt: String): Long {
+        return runCatching {
+            val part = jwt.split(".").getOrNull(1) ?: return 0L
+            val decoded = android.util.Base64.decode(
+                part,
+                android.util.Base64.URL_SAFE or android.util.Base64.NO_PADDING or android.util.Base64.NO_WRAP
+            )
+            val json = JSONObject(String(decoded, Charsets.UTF_8))
+            json.optLong("account_id", 0L).takeIf { it > 0L }
+                ?: json.optLong("external_id", 0L).takeIf { it > 0L }
+                ?: json.optLong("uid", 0L)
+        }.getOrDefault(0L)
+    }
+
+    private fun generateRandomNickname(prefixRaw: String): String {
+        val cleanPrefix = prefixRaw.trim().filter { it.isLetterOrDigit() }.ifBlank { GarenaProto.DEFAULT_NICK_PREFIX }
+        val digits = buildString(6) { repeat(6) { append(rng.nextInt(10)) } }
+        return "${cleanPrefix}_$digits"
+    }
+
+    private fun generateGuestPassword(): String {
+        val alpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+        val suffix = buildString(8) { repeat(8) { append(alpha[rng.nextInt(alpha.length)]) } }
+        return "SRx_$suffix"
+    }
+
     fun registerAndActivateNewAccount(region: String, clanId: String?): BotAccountRecord? {
         val reg = region.uppercase().ifBlank { "BD" }
         val lang = regionLang(reg)
         val vc = fetchVersionConfig(reg)
-        val prefixRaw = cloudConfig.nickPrefix.trim().filter { it.isLetterOrDigit() }.ifBlank { GarenaProto.DEFAULT_NICK_PREFIX }.take(6)
+        val ua = randomMsdkUserAgent(reg, vc.appVersion)
         val bioText = cloudConfig.defaultBio.trim().ifBlank { GarenaProto.DEFAULT_BIO }
+        val serverName = if (reg == "IND") "INDIA" else "BANGLADESH"
 
-        repeat(3) {
-            val password = MessageDigest.getInstance("SHA-256")
-                .digest("${UUID.randomUUID()}-${System.nanoTime()}".toByteArray())
-                .joinToString("") { "%02X".format(it) }
-            val uidStr = registerGuestUid(password, vc.releaseVersion) ?: return@repeat
+        repeat(3) { round ->
+            val password = generateGuestPassword()
+            val devId = "02-${UUID.randomUUID()}"
+            val uidStr = when (val uidRes = registerGuestUid(password, vc.releaseVersion, reg, vc.appVersion)) {
+                is GuestUidResult.Ok -> uidRes.uid
+                is GuestUidResult.RateLimited -> {
+                    lastRegistrationError = uidRes.reason
+                    Thread.sleep(3_000L + round * 2_000L)
+                    return@repeat
+                }
+                is GuestUidResult.Error -> {
+                    lastRegistrationError = uidRes.reason
+                    return@repeat
+                }
+            }
             val uidNum = uidStr.toLongOrNull() ?: return@repeat
-            val tok = grantTokenV2(uidNum, password, vc.releaseVersion) ?: return@repeat
+            val tok = grantTokenV2(uidNum, password, vc.releaseVersion, reg, vc.appVersion, devId) ?: return@repeat
 
-            val alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"
             val nickCandidates = listOf(
-                "${prefixRaw.lowercase()}_" + buildString(4) { repeat(4) { append(alphabet.lowercase()[rng.nextInt(alphabet.length)]) } },
-                "${prefixRaw}_" + buildString(5) { repeat(5) { append(alphabet[rng.nextInt(alphabet.length)]) } },
-                prefixRaw + buildString(5) { repeat(5) { append(alphabet[rng.nextInt(alphabet.length)]) } },
-                "vai_" + buildString(4) { repeat(4) { append(alphabet.lowercase()[rng.nextInt(alphabet.length)]) } }
+                generateRandomNickname(cloudConfig.nickPrefix),
+                generateRandomNickname("SRx"),
+                generateRandomNickname("vai")
             )
             var chosenNick = nickCandidates.first()
             var regOk = false
             for (cand in nickCandidates) {
-                when (majorRegister(vc.releaseVersion, tok.accessToken, tok.openId, cand, vc.remoteVersion, vc.serverUrl, lang)) {
+                when (
+                    majorRegister(
+                        vc.releaseVersion,
+                        tok.accessToken,
+                        tok.openId,
+                        cand,
+                        vc.remoteVersion,
+                        vc.serverUrl,
+                        lang,
+                        reg
+                    )
+                ) {
                     MajorRegisterStatus.OK -> {
                         chosenNick = cand
                         regOk = true
@@ -1064,47 +1247,74 @@ class GarenaHttpClient(
             }
             if (!regOk) return@repeat
 
-            val devProfile = getOrCreateDeviceProfile(uidStr, reg)
+            val devProfile = getOrCreateDeviceProfile(uidStr, reg).apply {
+                put("unique_device_id", devId)
+            }
             val (mlPayload, ldPayload) = buildLoginPayloads(
                 tok.accessToken, tok.openId, tok.platform, vc.remoteVersion, lang, reg, devProfile
             )
-            var ml = sendMajorLogin(mlPayload, vc.serverUrl, vc.releaseVersion) ?: return@repeat
-            if (ml.banned) return@repeat
+            var ml = sendMajorLogin(mlPayload, vc.serverUrl, vc.releaseVersion, ua) ?: return@repeat
+            if (ml.banned) {
+                lastRegistrationError = "Account flagged/banned by login server"
+                return@repeat
+            }
 
             if (ml.serverUrl.isBlank()) {
-                chooseRegion(reg, ml.jwtToken, vc.serverUrl, vc.releaseVersion)
-                Thread.sleep(150L)
+                chooseRegion(reg, ml.jwtToken, vc.serverUrl, vc.releaseVersion, ua)
+                Thread.sleep(250L)
                 val (ml2, _) = buildLoginPayloads(
                     tok.accessToken, tok.openId, tok.platform, vc.remoteVersion, lang, reg, devProfile
                 )
-                ml = sendMajorLogin(ml2, vc.serverUrl, vc.releaseVersion) ?: return@repeat
+                ml = sendMajorLogin(ml2, vc.serverUrl, vc.releaseVersion, ua) ?: return@repeat
             }
             val rawSrvUrl = ml.serverUrl.ifBlank { "https://clientbp.ppmainecoonghj.com" }
             val srvUrl = if (rawSrvUrl.startsWith("http://") || rawSrvUrl.startsWith("https://")) rawSrvUrl else "https://$rawSrvUrl"
-            val ld = getLoginData(ldPayload, ml.jwtToken, srvUrl, vc.releaseVersion)
+            val ld = getLoginData(ldPayload, ml.jwtToken, srvUrl, vc.releaseVersion, ua)
 
-            // Initialize newbie defaults & bio
-            sendPostProto("${vc.serverUrl.trimEnd('/')}/ChooseNewbieChoice", ml.jwtToken, vc.releaseVersion, mapOf(1 to 1, 2 to 1, 3 to 1))
-            sendPostProto("${srvUrl.trimEnd('/')}/GiveAccountNewbieRoles", ml.jwtToken, vc.releaseVersion, mapOf(1 to 1))
-            sendPostProto(
-                "${srvUrl.trimEnd('/')}/UpdateSocialBasicInfo",
-                ml.jwtToken,
-                vc.releaseVersion,
-                mapOf(2 to 17, 8 to bioText, 9 to 1)
-            )
-            if (!clanId.isNullOrBlank() && clanId.all { it.isDigit() }) {
-                joinClan(ml.jwtToken, reg, clanId)
+            val resolvedAccountId = when {
+                ml.accountId > 0L -> ml.accountId
+                ld != null && ld.fallbackAccountId > 0L -> ld.fallbackAccountId
+                else -> extractAccountIdFromJwt(ml.jwtToken).takeIf { it > 0L } ?: uidNum
             }
 
+            // Auto setup mirroring _mini_auto_homer, _mini_auto_banner, _mini_auto_bio
+            val cleanSrv = srvUrl.trimEnd('/')
+            sendPostProto("${vc.serverUrl.trimEnd('/')}/ChooseNewbieChoice", ml.jwtToken, vc.releaseVersion, mapOf(1 to 1, 2 to 1, 3 to 1), useClientUnity2022 = false)
+            sendPostProto("$cleanSrv/GiveAccountNewbieRoles", ml.jwtToken, vc.releaseVersion, mapOf(1 to 1), useClientUnity2022 = true)
+            Thread.sleep(200L)
+            sendEncryptedClientPost(
+                "$cleanSrv/SelectPresetLoadout",
+                ml.jwtToken,
+                vc.releaseVersion,
+                GarenaProto.aesEncrypt(GarenaProto.buildHomerPresetLoadoutProto()),
+                useClientUnity2022 = true
+            )
+            sendEncryptedClientPost("$cleanSrv/ClaimAvatarProficiencyAward", ml.jwtToken, vc.releaseVersion, GarenaProto.CLAIM_AVATAR_BYTES, useClientUnity2022 = true)
+            sendEncryptedClientPost("$cleanSrv/ChooseHeadPic", ml.jwtToken, vc.releaseVersion, GarenaProto.CHOOSE_PIC_BYTES, useClientUnity2022 = true)
+            sendPostProto(
+                "$cleanSrv/UpdateSocialBasicInfo",
+                ml.jwtToken,
+                vc.releaseVersion,
+                mapOf(2 to 17, 8 to bioText, 9 to 1),
+                useClientUnity2022 = false
+            )
+            if (!clanId.isNullOrBlank() && clanId.all { it.isDigit() }) {
+                val joinedViaApi = joinClanViaRelayApi(uidStr, password, clanId, reg)
+                if (!joinedViaApi) {
+                    joinClan(ml.jwtToken, reg, clanId)
+                }
+            }
+
+            lastRegistrationError = ""
             return BotAccountRecord(
                 uid = uidStr,
                 password = password,
-                accountId = if (ml.accountId > 0L) ml.accountId.toString() else uidStr,
+                accountId = resolvedAccountId.toString(),
                 name = ld?.nickname?.ifBlank { chosenNick } ?: chosenNick,
                 region = ml.region.ifBlank { reg },
                 level = ld?.level ?: 2,
                 exp = ld?.exp ?: 48,
-                deviceId = devProfile.optString("unique_device_id", ""),
+                deviceId = devId,
                 clientIp = devProfile.optString("client_ip", ""),
                 clanId = clanId.orEmpty(),
                 jwtToken = ml.jwtToken,
@@ -1114,16 +1324,30 @@ class GarenaHttpClient(
                 informationalAddrs = ld?.informationalAddrs ?: "202.81.106.13:39801",
                 serverTime = ml.serverTime,
                 aesAkHex = GarenaProto.bytesToHex(ml.aesKey),
-                ivIHex = GarenaProto.bytesToHex(ml.iv)
+                ivIHex = GarenaProto.bytesToHex(ml.iv),
+                serverName = serverName
             )
         }
         return null
+    }
+
+    private fun joinClanViaRelayApi(uid: String, password: String, clanId: String, region: String): Boolean {
+        return runCatching {
+            val url = "$CLAN_JOIN_API_URL?uid=$uid&pass=$password&clan_id=$clanId&region=${region.uppercase()}"
+            val req = Request.Builder().url(url).get().build()
+            dohLookupClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use false
+                val body = resp.body?.string().orEmpty()
+                JSONObject(body).optBoolean("success", false)
+            }
+        }.getOrDefault(false)
     }
 
     fun loginAccount(record: BotAccountRecord, regionOverride: String? = null): LoginOutcome {
         val reg = (regionOverride ?: record.region).uppercase().ifBlank { "BD" }
         val lang = regionLang(reg)
         val vc = fetchVersionConfig(reg)
+        val ua = randomMsdkUserAgent(reg, vc.appVersion)
 
         val grant = getAccessToken(record.uid, record.password)
         if (grant is GrantOutcome.Banned) return LoginOutcome.Banned
@@ -1133,21 +1357,25 @@ class GarenaHttpClient(
         val (mlPayload, ldPayload) = buildLoginPayloads(
             grant.accessToken, grant.openId, grant.platform, vc.remoteVersion, lang, reg, devProfile
         )
-        var ml = sendMajorLogin(mlPayload, vc.serverUrl, vc.releaseVersion) ?: return LoginOutcome.Failed
+        var ml = sendMajorLogin(mlPayload, vc.serverUrl, vc.releaseVersion, ua) ?: return LoginOutcome.Failed
         if (ml.banned) return LoginOutcome.Banned
         if (ml.serverUrl.isBlank()) {
-            chooseRegion(reg, ml.jwtToken, vc.serverUrl, vc.releaseVersion)
+            chooseRegion(reg, ml.jwtToken, vc.serverUrl, vc.releaseVersion, ua)
             Thread.sleep(150L)
             val (ml2, _) = buildLoginPayloads(
                 grant.accessToken, grant.openId, grant.platform, vc.remoteVersion, lang, reg, devProfile
             )
-            ml = sendMajorLogin(ml2, vc.serverUrl, vc.releaseVersion) ?: return LoginOutcome.Failed
+            ml = sendMajorLogin(ml2, vc.serverUrl, vc.releaseVersion, ua) ?: return LoginOutcome.Failed
         }
 
         val rawSrvUrl = ml.serverUrl.ifBlank { "https://clientbp.ppmainecoonghj.com" }
         val srvUrl = if (rawSrvUrl.startsWith("http://") || rawSrvUrl.startsWith("https://")) rawSrvUrl else "https://$rawSrvUrl"
-        val ld = getLoginData(ldPayload, ml.jwtToken, srvUrl, vc.releaseVersion)
-        val accId = if (ml.accountId > 0L) ml.accountId else (record.accountId.toLongOrNull() ?: record.uid.toLongOrNull() ?: 0L)
+        val ld = getLoginData(ldPayload, ml.jwtToken, srvUrl, vc.releaseVersion, ua)
+        val accId = when {
+            ml.accountId > 0L -> ml.accountId
+            ld != null && ld.fallbackAccountId > 0L -> ld.fallbackAccountId
+            else -> record.accountId.toLongOrNull() ?: record.uid.toLongOrNull() ?: 0L
+        }
         val finalSession = BotSession(
             authUid = record.uid,
             password = record.password,

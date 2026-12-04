@@ -25,6 +25,18 @@
           "type": "string",
           "description": "Newline-separated list of HTTP/SOCKS5 proxies pushed to clients."
         },
+        "autoProxyEnabled": {
+          "type": "boolean",
+          "description": "Whether clients automatically harvest and rotate live country-based proxies."
+        },
+        "proxyCountry": {
+          "type": "string",
+          "description": "Preferred country filter code for automatic proxy rotation (e.g. AUTO, BD, IN, SG, ALL)."
+        },
+        "aiAutoFixEnabled": {
+          "type": "boolean",
+          "description": "Whether the Gemini-powered Firebase AI Auto-Fix guardian is enabled globally."
+        },
         "releaseVersion": {
           "type": "string",
           "description": "Target game release version header (e.g. OB55)."
@@ -153,6 +165,80 @@
         }
       },
       "required": ["uid", "email"]
+    },
+    "BotWorkspace": {
+      "title": "BotWorkspace",
+      "description": "Encrypted online cloud workspace storing AES-256-GCM encrypted bot accounts, device fingerprints, clan state, teams, and glory counters.",
+      "type": "object",
+      "properties": {
+        "workspaceId": {
+          "type": "string",
+          "description": "Scoped workspace document ID (WS_<keyCode> or DEV_<deviceId>)."
+        },
+        "gloryCount": {
+          "type": "integer",
+          "description": "Total guild glory points earned in this workspace."
+        },
+        "matchesCompleted": {
+          "type": "integer",
+          "description": "Total BR matches completed in this workspace."
+        },
+        "activeRegion": {
+          "type": "string",
+          "description": "Last configured server region (BD or IND)."
+        },
+        "activeClanId": {
+          "type": "string",
+          "description": "Optional target Guild/Clan ID."
+        },
+        "encryptedAccountsBlob": {
+          "type": "string",
+          "description": "AES-256-GCM encrypted Base64 accounts JSON blob."
+        },
+        "encryptedDevicesBlob": {
+          "type": "string",
+          "description": "AES-256-GCM encrypted Base64 device fingerprints JSON blob."
+        },
+        "encryptedClanStateBlob": {
+          "type": "string",
+          "description": "AES-256-GCM encrypted Base64 joined clan state JSON blob."
+        },
+        "encryptedTeamsBlob": {
+          "type": "string",
+          "description": "AES-256-GCM encrypted Base64 teams JSON blob."
+        },
+        "autoCreatedFiles": {
+          "type": "array",
+          "description": "List of auto-initialized encrypted sandbox container filenames."
+        },
+        "syncVersion": {
+          "type": "integer",
+          "description": "Monotonic sync counter incremented on each cloud push."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Creation server timestamp."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Last update server timestamp."
+        }
+      },
+      "required": [
+        "workspaceId",
+        "gloryCount",
+        "matchesCompleted",
+        "activeRegion",
+        "encryptedAccountsBlob",
+        "encryptedDevicesBlob",
+        "encryptedClanStateBlob",
+        "encryptedTeamsBlob",
+        "syncVersion",
+        "createdAt",
+        "updatedAt"
+      ]
     }
   },
   "firestore": {
@@ -167,6 +253,10 @@
     "/admins/{uid}": {
       "schema": { "$ref": "#/entities/AdminUser" },
       "description": "Read-only admin allowlist records."
+    },
+    "/bot_workspaces/{workspaceId}": {
+      "schema": { "$ref": "#/entities/BotWorkspace" },
+      "description": "Encrypted cloud storage for runtime bot accounts, device fingerprints, clan history, teams, and glory progress."
     }
   }
 }

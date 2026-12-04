@@ -11,12 +11,14 @@ object GarenaProto {
     const val APP_ID = 100067
     const val RELEASE_VERSION = "OB55"
     const val DEFAULT_GAME_VERSION = "1.132.21"
+    const val DEFAULT_IND_GAME_VERSION = "1.134.14"
     const val DEFAULT_VERSION_CODE = "2019121229"
     const val GA_SV = "1794926872"
     const val UNITY_VERSION = "2018.4.12f1"
+    const val UNITY_CLIENT_VERSION = "2022.3.47f1"
     const val SKILL_HOMOR = 5506
-    const val DEFAULT_BIO = "TELEGRAM @srgamerpro join for guild Glory"
-    const val DEFAULT_NICK_PREFIX = "SR"
+    const val DEFAULT_BIO = "SRx \nFREE GLORY BOT TELIGRAM\n@SR GAMER"
+    const val DEFAULT_NICK_PREFIX = "SRx"
     const val DEFAULT_VERCFG_SIGN = "1.ca0297f5195a4bdf"
 
     const val HEX_KEY = "2ee44819e9b4598845141067b281621874d0d5d7af9d8f7e00c1e54715b7d1e3"
@@ -33,6 +35,48 @@ object GarenaProto {
     val FIELD_102_BYTES: ByteArray by lazy {
         createProto(mapOf(8 to 3602980918476556118L))
     }
+
+    val FIELD_102_BD_BYTES: ByteArray = hexToBytes("4a00124f025c0f0231")
+
+    val CLAIM_AVATAR_BYTES: ByteArray = hexToBytes("27D278C557914A29991290FC2DC8F6D2")
+    val CHOOSE_PIC_BYTES: ByteArray = hexToBytes("9BB7A317CD235254FED71EC2EBA1E718")
+
+    fun buildHomerPresetLoadoutProto(): ByteArray {
+        val fields = linkedMapOf<Int, Any>(
+            1 to linkedMapOf(1 to 102000037),
+            2 to linkedMapOf(1 to 102000037, 2 to 50462976, 3 to 414929892933512066L, 4 to 0),
+            6 to linkedMapOf(
+                1 to linkedMapOf(
+                    1 to 1,
+                    2 to 102000037,
+                    3 to linkedMapOf(1 to 3, 2 to SKILL_HOMOR),
+                    6 to "PRESET 1",
+                    7 to 1
+                )
+            ),
+            11 to 1
+        )
+        return createProto(fields)
+    }
+
+    val MINI_FIELD_22_BLOB: ByteArray = hexToBytes(
+        "4747524501010100620200001052aa0d669c6a368f08338060d2ee0690053af84a41edcd3558556ec10f24f4" +
+            "6c93ac64ca41a16732c46a2cb071246a79b8929032f9e1b6f4ef331bd53cabf29b09b97349a46e9863c0314e" +
+            "1a0d80819fef8aabf03876b3d037db354a7ccb5c1bce96411fb3753f6f50e44c69c4ed617fa30efb8ffc0517" +
+            "ff2f636739be1f304d999cfd6fd48bf69454199794c3dc88f55a4bdbd66534d5a061359cdfd1fb680cd37918" +
+            "df9fdb3cf7d80067b0a3506c90063cf62b2ccec11e23913a2fd7c4ef091331967bb518a5ad1e551146b90821" +
+            "be800883abadde39d6c80a5d798611466c748f075481806c5842ce45e6bd4e3368ec08fe2ec41ceb880cd862" +
+            "49eb71693f79f0bccf9e590c3fae12519fe08c7a1905d0927690109e0df28574bb14847225db1a59230e6662" +
+            "ed7730e15ff9a6c815cb41b420edeada735a4b03e181037c37c2c850257311df2f07b0a56e759372cbd0268e" +
+            "3f13a292ee4373e38ab5096e0342a5e0d7fec6da2bbc265d74baadd2b24ee4f74862f82c21d6694bac53f8ce" +
+            "80312a30068a6276a641c19b11d0305c6fe2f531ac7de578b29f543697f5c73663e6f23aa15277b6122dcd4d" +
+            "4171e38f9ac0b173f39c58416a16c5c1f4a35acd065ce78f449cf538a249339e763272d458e4ed86c976591a" +
+            "9c066b3a37111e44091eb6b5a795249f3e5145db022a6055f2cc675936391312f688f89627845df222a91156" +
+            "555225be36f9714a0ba50246d0f003bda3c9c1292ab73b4f79635ddd023218eda93a302d79e023404c143965" +
+            "44a930b98ed54771aca7fec10d095587685b473e81a9619764fad9256529dcd6e911f4f4629612287d4ee3ec" +
+            "5389f6ec4ec020b0e2aac017232a9197be9e46239ce690fe5d4872b2e98e651510c971667f3aca8b59f3e9d5" +
+            "0e43"
+    )
 
     val FIELD_22_BLOB: ByteArray = hexToBytes(
         "47475245010101006d020000b260ee08e1f86b4c57f9c70f86bba26ed5d1436bcf52e142db3249d905eded757764991ca31a8373cdd26eab" +

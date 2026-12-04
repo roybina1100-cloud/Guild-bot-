@@ -23,7 +23,8 @@ data class CachedLicenseState(
     val maxDevices: Int = 1,
     val region: String = "BD",
     val clanId: String = "",
-    val localProxy: String = ""
+    val localProxy: String = "",
+    val proxyCountry: String = "AUTO"
 ) {
     val isLocallyActive: Boolean
         get() = keyCode.isNotBlank() && expiresAtMillis > System.currentTimeMillis()
@@ -41,6 +42,7 @@ class LocalPrefsRepository(private val context: Context) {
         val REGION = stringPreferencesKey("selected_region")
         val CLAN_ID = stringPreferencesKey("saved_clan_id")
         val LOCAL_PROXY = stringPreferencesKey("local_proxy")
+        val PROXY_COUNTRY = stringPreferencesKey("proxy_country")
     }
 
     val stateFlow: Flow<CachedLicenseState> = appContext.srTermHostDataStore.data.map { prefs ->
@@ -51,7 +53,8 @@ class LocalPrefsRepository(private val context: Context) {
             maxDevices = prefs[Keys.KEY_MAX_DEVICES] ?: 1,
             region = prefs[Keys.REGION] ?: "BD",
             clanId = prefs[Keys.CLAN_ID] ?: "",
-            localProxy = prefs[Keys.LOCAL_PROXY] ?: ""
+            localProxy = prefs[Keys.LOCAL_PROXY] ?: "",
+            proxyCountry = prefs[Keys.PROXY_COUNTRY] ?: "AUTO"
         )
     }
 
@@ -96,6 +99,13 @@ class LocalPrefsRepository(private val context: Context) {
     suspend fun saveLocalProxy(proxy: String) {
         appContext.srTermHostDataStore.edit { prefs ->
             prefs[Keys.LOCAL_PROXY] = proxy.trim().take(240)
+        }
+    }
+
+    suspend fun saveProxyCountry(country: String) {
+        val clean = country.trim().uppercase().filter { it.isLetterOrDigit() }.ifBlank { "AUTO" }.take(8)
+        appContext.srTermHostDataStore.edit { prefs ->
+            prefs[Keys.PROXY_COUNTRY] = clean
         }
     }
 }

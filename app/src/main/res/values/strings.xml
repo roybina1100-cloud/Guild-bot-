@@ -54,6 +54,8 @@
     <string name="settings_clan">Default Guild / Clan ID (Optional)</string>
     <string name="settings_proxy">Local Proxy Override (HTTP / SOCKS5)</string>
     <string name="settings_proxy_hint">host:port, socks5://user:pass@host:port, or off</string>
+    <string name="settings_proxy_country">Auto-Proxy Country</string>
+    <string name="settings_run_ai_check">RUN AI HEALTH CHECK</string>
     <string name="settings_account">Session Mode</string>
     <string name="settings_guest_mode">Guest Mode (No Sign-Up Required)</string>
     <string name="settings_sign_out">SIGN OUT</string>
@@ -70,8 +72,11 @@
     <string name="admin_maint_msg">Maintenance Notice</string>
     <string name="admin_maint_tg">Telegram Channel / Link</string>
     <string name="admin_save_maint">SAVE MAINTENANCE CONFIG</string>
-    <string name="admin_engine_sync_title">ONLINE ENGINE &amp; PROXY SYNC</string>
-    <string name="admin_proxy_list">Cloud Proxy Pool (1 per line: http / socks5)</string>
+    <string name="admin_engine_sync_title">ONLINE ENGINE, AI &amp; PROXY SYNC</string>
+    <string name="admin_ai_autofix_toggle">AI Auto-Fix Guardian (All Users)</string>
+    <string name="admin_auto_proxy_toggle">Auto Country Proxy Rotation</string>
+    <string name="admin_proxy_country_label">Default Auto-Proxy Country</string>
+    <string name="admin_proxy_list">Custom Cloud Proxy Pool (1 per line: http / socks5)</string>
     <string name="admin_proxy_hint">socks5://user:pass@ip:port or ip:port</string>
     <string name="admin_release_ver">Release Ver</string>
     <string name="admin_game_ver">Game Ver</string>

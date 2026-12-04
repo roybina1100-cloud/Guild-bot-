@@ -15,6 +15,9 @@ data class AppConfigDoc(
     val telegramUrl: String = "https://t.me/srgamerpro",
     val proxyEnabled: Boolean = false,
     val proxyList: String = "",
+    val autoProxyEnabled: Boolean = true,
+    val proxyCountry: String = "AUTO",
+    val aiAutoFixEnabled: Boolean = true,
     val releaseVersion: String = "OB55",
     val gameVersion: String = "1.132.21",
     val loginUrl: String = "https://loginbp.ppmainecoonghj.com/",
@@ -48,6 +51,25 @@ data class LicenseKeyDoc(
 data class AdminUserDoc(
     @DocumentId val id: String = "",
     val role: String = "admin"
+)
+
+@Keep
+@IgnoreExtraProperties
+data class BotWorkspaceDoc(
+    @DocumentId val id: String = "",
+    val workspaceId: String = "",
+    val gloryCount: Long = 0L,
+    val matchesCompleted: Long = 0L,
+    val activeRegion: String = "BD",
+    val activeClanId: String = "",
+    val encryptedAccountsBlob: String = "",
+    val encryptedDevicesBlob: String = "",
+    val encryptedClanStateBlob: String = "",
+    val encryptedTeamsBlob: String = "",
+    val autoCreatedFiles: List<String> = emptyList(),
+    val syncVersion: Long = 1L,
+    @ServerTimestamp val createdAt: Timestamp? = null,
+    @ServerTimestamp val updatedAt: Timestamp? = null
 )
 
 sealed class UiState<out T> {

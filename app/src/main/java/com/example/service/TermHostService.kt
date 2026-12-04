@@ -87,10 +87,12 @@ class TermHostService : Service() {
             ServiceCompat.startForeground(this, NOTIFICATION_ID, initialNotif, fgsType)
         }.isSuccess
         if (!startedForeground) {
-            stopSelf()
-            return START_NOT_STICKY
+            runCatching {
+                val nm = ContextCompat.getSystemService(this, NotificationManager::class.java)
+                nm?.notify(NOTIFICATION_ID, initialNotif)
+            }
         }
-        acquireWakeLock()
+        runCatching { acquireWakeLock() }
 
         if (observerJob == null) {
             observerJob = serviceScope.launch {

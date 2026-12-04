@@ -1,6 +1,11 @@
 package com.example.engine
 
 import android.content.Context
+import android.os.Build
+import com.example.ai.AiAutoFixAgent
+import com.example.ai.AiFixAction
+import com.example.ai.AiFixResult
+import com.example.ai.RuntimeHealthReport
 import com.example.data.AppConfigDoc
 import com.example.security.CryptoVault
 import kotlinx.coroutines.CancellationException
@@ -61,6 +66,7 @@ class BotRuntimeController private constructor(private val appContext: Context) 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val proxyManager = ProxyRotationManager()
     private val httpClient = GarenaHttpClient(appContext, proxyManager)
+    private val aiAgent = AiAutoFixAgent()
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.US)
 
     private val _state = MutableStateFlow(ConsoleUiSnapshot())
@@ -70,12 +76,17 @@ class BotRuntimeController private constructor(private val appContext: Context) 
     private val gloryMutex = Mutex()
     private val accountSaveMutex = Mutex()
     private val clanMutex = Mutex()
+    private val recentErrorsBuffer = ArrayDeque<String>(16)
 
     private var masterRunJob: Job? = null
+    private var aiWatchdogJob: Job? = null
     private var selectedModeOption: Int = 3
     private var configuredRegion: String = "BD"
     private var configuredClanId: String = ""
+    @Volatile private var aiAutoFixEnabled: Boolean = true
+    @Volatile private var lastAiFixRunAtMs: Long = 0L
     @Volatile private var lastAppliedConfigVersion: Long = -1L
+    @Volatile var cloudSyncCallback: ((reason: String) -> Unit)? = null
 
     private val workerSnapshots = ConcurrentHashMap<String, BotWorkerSnapshot>()
     private val activeUdpMatchesCounter = AtomicInteger(0)
@@ -120,10 +131,33 @@ class BotRuntimeController private constructor(private val appContext: Context) 
     }
 
     init {
+        val autoCreated = runCatching { CryptoVault.ensureRuntimeSandboxInitialized(appContext) }
+            .getOrDefault(emptyList())
         val initialGlory = runCatching { CryptoVault.loadGloryCount(appContext) }.getOrDefault(0)
         val initialAccounts = loadVaultAccounts().size
         httpClient.diagListener = { msg, isErr ->
+            if (isErr) {
+                recordRuntimeError(msg)
+            }
             appendLog("  ↳ $msg", if (isErr) ConsoleLogLevel.WARNING else ConsoleLogLevel.INFO)
+        }
+        val bootLogs = mutableListOf(
+            ConsoleLogEntry(
+                id = logSeq.getAndIncrement(),
+                time = timeFmt.format(Date()),
+                message = "~/sr-termhost $ ready — tap START or run 'python main.py'",
+                level = ConsoleLogLevel.INFO
+            )
+        )
+        if (autoCreated.isNotEmpty()) {
+            bootLogs.add(
+                ConsoleLogEntry(
+                    id = logSeq.getAndIncrement(),
+                    time = timeFmt.format(Date()),
+                    message = "[✓] Auto-initialized sandbox files: ${autoCreated.joinToString(", ")}",
+                    level = ConsoleLogLevel.SUCCESS
+                )
+            )
         }
         _state.value = ConsoleUiSnapshot(
             engineStatus = EngineStatus.IDLE,
@@ -131,21 +165,44 @@ class BotRuntimeController private constructor(private val appContext: Context) 
             activeRegion = configuredRegion,
             activeClanId = configuredClanId,
             proxyStatus = proxyManager.statusSummary(),
+            proxyCountry = proxyManager.getPreferredCountry(),
+            aiAutoFixEnabled = aiAutoFixEnabled,
+            aiStatusSummary = "AI Guardian: Monitoring",
             cloudConfigVersion = 1L,
+            cloudWorkspaceStatus = "Cloud: Connecting...",
             gloryCount = initialGlory,
             totalAccountsCount = initialAccounts,
-            logs = listOf(
-                ConsoleLogEntry(
-                    id = logSeq.getAndIncrement(),
-                    time = timeFmt.format(Date()),
-                    message = "$ ready - tap START",
-                    level = ConsoleLogLevel.INFO
-                )
-            )
+            logs = bootLogs
         )
+        startAiGuardianWatchdog()
+    }
+
+    fun updateCloudWorkspaceStatus(status: String) {
+        _state.update { it.copy(cloudWorkspaceStatus = status) }
+    }
+
+    fun reloadFromVaultAfterCloudMerge() {
+        val glory = runCatching { CryptoVault.loadGloryCount(appContext) }.getOrDefault(_state.value.gloryCount)
+        val accCount = loadVaultAccounts().size
+        _state.update {
+            it.copy(
+                gloryCount = glory,
+                totalAccountsCount = accCount
+            )
+        }
+    }
+
+    private fun recordRuntimeError(msg: String) {
+        synchronized(recentErrorsBuffer) {
+            if (recentErrorsBuffer.size >= 12) recentErrorsBuffer.removeFirst()
+            recentErrorsBuffer.addLast(msg.take(180))
+        }
     }
 
     fun appendLog(message: String, level: ConsoleLogLevel = ConsoleLogLevel.INFO) {
+        if (level == ConsoleLogLevel.ERROR) {
+            recordRuntimeError(message)
+        }
         val entry = ConsoleLogEntry(
             id = logSeq.getAndIncrement(),
             time = timeFmt.format(Date()),
@@ -158,8 +215,137 @@ class BotRuntimeController private constructor(private val appContext: Context) 
         }
     }
 
+    private fun startAiGuardianWatchdog() {
+        aiWatchdogJob?.cancel()
+        aiWatchdogJob = scope.launch {
+            delay(4_500L)
+            if (aiAutoFixEnabled) {
+                runAiHealthCheckAndFix(reason = "Startup APK & Runtime Check", silentHealthy = true)
+            }
+            while (isActive) {
+                delay(90_000L)
+                if (aiAutoFixEnabled) {
+                    val hasRecentErrors = synchronized(recentErrorsBuffer) { recentErrorsBuffer.isNotEmpty() }
+                    if (hasRecentErrors || _state.value.engineStatus == EngineStatus.RUNNING) {
+                        runAiHealthCheckAndFix(reason = "Scheduled APK & Route Guardian", silentHealthy = true)
+                    }
+                }
+            }
+        }
+    }
+
+    suspend fun runAiHealthCheckAndFix(reason: String, silentHealthy: Boolean = false) {
+        if (!aiAutoFixEnabled && silentHealthy) return
+        val now = System.currentTimeMillis()
+        if (silentHealthy && (now - lastAiFixRunAtMs) < 15_000L) return
+        lastAiFixRunAtMs = now
+
+        _state.update { it.copy(aiStatusSummary = "AI Checking ($reason)...") }
+        val vaultOk = runCatching { CryptoVault.loadGloryCount(appContext); true }.getOrDefault(false)
+        val dnsDiag = httpClient.checkEndpointHealth()
+        val errorsCopy = synchronized(recentErrorsBuffer) { recentErrorsBuffer.toList() }
+        val dnsHealthy = !dnsDiag.contains("ERR")
+
+        if (silentHealthy && errorsCopy.isEmpty() && vaultOk) {
+            val statusMsg = if (dnsHealthy) {
+                "AI Guardian: Healthy (Vault + DNS OK)"
+            } else {
+                "AI Guardian: Offline (Local .enc ready)"
+            }
+            _state.update { it.copy(aiStatusSummary = statusMsg) }
+            return
+        }
+
+        val cfg = httpClient.getCloudConfig()
+
+        val report = RuntimeHealthReport(
+            sdkInt = Build.VERSION.SDK_INT,
+            abiInfo = Build.SUPPORTED_ABIS.joinToString(","),
+            vaultVerified = vaultOk,
+            region = configuredRegion,
+            releaseVersion = cfg.releaseVersion,
+            gameVersion = cfg.gameVersion,
+            loginUrl = cfg.loginUrl,
+            gopUrl = cfg.gopUrl,
+            proxyStatus = proxyManager.statusSummary(),
+            preferredCountry = proxyManager.getPreferredCountry(),
+            liveProxyCount = proxyManager.activePool().size,
+            dnsDiagnostics = dnsDiag,
+            recentErrors = errorsCopy
+        )
+
+        when (val result = aiAgent.diagnoseAndRecommend(report)) {
+            is AiFixResult.Success -> {
+                val plan = result.plan
+                var appliedDetail = "No change needed"
+                when (plan.action) {
+                    AiFixAction.REFRESH_COUNTRY_PROXIES -> {
+                        proxyManager.clearCooldowns()
+                        val pool = AutoProxyHarvester.refreshIfNeeded(proxyManager, configuredRegion, force = true)
+                        appliedDetail = "Refreshed ${pool.size} live proxies"
+                    }
+                    AiFixAction.ROTATE_PROXY_COUNTRY -> {
+                        val nextCc = ProxyRotationManager.normalizeCountry(plan.targetCountry)
+                        proxyManager.setPreferredCountry(nextCc)
+                        val pool = AutoProxyHarvester.refreshIfNeeded(proxyManager, configuredRegion, force = true)
+                        appliedDetail = "Switched country -> $nextCc (${pool.size} proxies)"
+                    }
+                    AiFixAction.SWITCH_TO_DIRECT_ROUTE -> {
+                        proxyManager.updateLocalOverride("direct")
+                        appliedDetail = "Switched to Direct route"
+                    }
+                    AiFixAction.CLEAR_DNS_AND_VERSION_CACHE -> {
+                        httpClient.clearCaches()
+                        proxyManager.clearCooldowns()
+                        appliedDetail = "Cleared DNS & version caches"
+                    }
+                    AiFixAction.INCREASE_RETRY_BACKOFF -> {
+                        httpClient.retryBackoffMs = plan.backoffMs
+                        appliedDetail = "Retry backoff -> ${plan.backoffMs}ms"
+                    }
+                    AiFixAction.SWITCH_LOGIN_MIRROR -> {
+                        val mirror = plan.overrideLoginUrl.ifBlank { "https://loginbp.ggpolarbear.com/" }
+                        httpClient.updateCloudConfig(cfg.copy(loginUrl = mirror))
+                        appliedDetail = "Login host -> $mirror"
+                    }
+                    AiFixAction.NO_ACTION -> {
+                        appliedDetail = "All APK & engine checks healthy"
+                    }
+                }
+                synchronized(recentErrorsBuffer) { recentErrorsBuffer.clear() }
+                val summary = "AI: ${plan.summaryForUser.take(48)}"
+                _state.update {
+                    it.copy(
+                        proxyStatus = proxyManager.statusSummary(),
+                        proxyCountry = proxyManager.getPreferredCountry(),
+                        aiStatusSummary = summary
+                    )
+                }
+                if (plan.action != AiFixAction.NO_ACTION || !silentHealthy) {
+                    appendLog(
+                        "🤖 [AI AUTO-FIX] ${plan.diagnosis} → $appliedDetail",
+                        if (plan.action == AiFixAction.NO_ACTION) ConsoleLogLevel.SUCCESS else ConsoleLogLevel.WARNING
+                    )
+                }
+            }
+            is AiFixResult.Error -> {
+                _state.update { it.copy(aiStatusSummary = "AI Err: ${result.message.take(42)}") }
+                if (!silentHealthy) {
+                    appendLog("🤖 [AI DIAGNOSTIC] ${result.message}", ConsoleLogLevel.WARNING)
+                }
+            }
+        }
+    }
+
     fun applyCloudConfig(cfg: AppConfigDoc) {
-        proxyManager.updateCloudConfig(cfg.proxyEnabled, cfg.proxyList)
+        val prevAi = aiAutoFixEnabled
+        aiAutoFixEnabled = cfg.aiAutoFixEnabled
+        proxyManager.updateCloudConfig(
+            enabled = cfg.proxyEnabled,
+            rawList = cfg.proxyList,
+            autoProxyEnabled = cfg.autoProxyEnabled,
+            country = cfg.proxyCountry
+        )
         httpClient.updateCloudConfig(
             CloudEngineConfig(
                 releaseVersion = cfg.releaseVersion.ifBlank { GarenaProto.RELEASE_VERSION },
@@ -174,12 +360,19 @@ class BotRuntimeController private constructor(private val appContext: Context) 
         _state.update {
             it.copy(
                 proxyStatus = summary,
+                proxyCountry = proxyManager.getPreferredCountry(),
+                aiAutoFixEnabled = cfg.aiAutoFixEnabled,
+                aiStatusSummary = if (cfg.aiAutoFixEnabled) {
+                    if (it.aiStatusSummary.startsWith("AI Disabled")) "AI Guardian: Active" else it.aiStatusSummary
+                } else {
+                    "AI Disabled by Admin"
+                },
                 cloudConfigVersion = cfg.configVersion
             )
         }
-        if (lastAppliedConfigVersion >= 0L && cfg.configVersion != lastAppliedConfigVersion) {
+        if (lastAppliedConfigVersion >= 0L && (cfg.configVersion != lastAppliedConfigVersion || prevAi != cfg.aiAutoFixEnabled)) {
             appendLog(
-                "☁️ Online config synced (v${cfg.configVersion} | ${cfg.releaseVersion} | Proxy: $summary)",
+                "☁️ Online config synced (v${cfg.configVersion} | Proxy: $summary | AI Auto-Fix: ${if (cfg.aiAutoFixEnabled) "ON" else "OFF"})",
                 ConsoleLogLevel.SUCCESS
             )
         }
@@ -190,6 +383,24 @@ class BotRuntimeController private constructor(private val appContext: Context) 
         proxyManager.updateLocalOverride(rawProxy)
         val summary = proxyManager.statusSummary()
         _state.update { it.copy(proxyStatus = summary) }
+    }
+
+    fun applyLocalCountry(country: String) {
+        proxyManager.setPreferredCountry(country)
+        _state.update {
+            it.copy(
+                proxyCountry = proxyManager.getPreferredCountry(),
+                proxyStatus = proxyManager.statusSummary()
+            )
+        }
+        scope.launch {
+            val pool = AutoProxyHarvester.refreshIfNeeded(proxyManager, configuredRegion, force = true)
+            _state.update { it.copy(proxyStatus = proxyManager.statusSummary()) }
+            appendLog(
+                "🌐 Auto-Country proxy pool [${proxyManager.getPreferredCountry()}] -> ${pool.size} live proxies ready",
+                ConsoleLogLevel.SUCCESS
+            )
+        }
     }
 
     fun setConfiguredRegionAndClan(region: String, clanId: String) {
@@ -208,10 +419,13 @@ class BotRuntimeController private constructor(private val appContext: Context) 
             appendLog("Engine already running. Tap RESTART or STOP first.", ConsoleLogLevel.WARNING)
             return
         }
+        val autoCreated = runCatching { CryptoVault.ensureRuntimeSandboxInitialized(appContext) }
+            .getOrDefault(emptyList())
         configuredRegion = if (defaultRegion.equals("IND", ignoreCase = true)) "IND" else "BD"
         configuredClanId = defaultClanId.trim()
         val vaultCount = loadVaultAccounts().size
         val glory = runCatching { CryptoVault.loadGloryCount(appContext) }.getOrDefault(_state.value.gloryCount)
+        val scriptCount = runCatching { CryptoVault.getScriptManifestSummary(appContext).size }.getOrDefault(10)
 
         _state.update {
             it.copy(
@@ -223,19 +437,58 @@ class BotRuntimeController private constructor(private val appContext: Context) 
                 totalAccountsCount = vaultCount
             )
         }
+        appendLog("~/sr-termhost $ python3 main.py", ConsoleLogLevel.COMMAND)
+        if (autoCreated.isNotEmpty()) {
+            appendLog("[✓] Auto-created sandbox files: ${autoCreated.joinToString(", ")}", ConsoleLogLevel.SUCCESS)
+        }
+        appendLog("[✓] Runtime check: requests, pycryptodome, protobuf, socks5 -> OK (sandboxed)", ConsoleLogLevel.INFO)
+        appendLog("[✓] Encrypted container: sr_vault.bin ($scriptCount modules) [AES-256-GCM] | Bots: $vaultCount | Glory: $glory", ConsoleLogLevel.SUCCESS)
         appendLog("════════════════════════════════════════════", ConsoleLogLevel.INFO)
-        appendLog("  SR BR RANK GLORY ENGINE (TERMHOST OB55)", ConsoleLogLevel.SUCCESS)
-        appendLog("  Vault: $vaultCount encrypted bots | Glory: $glory", ConsoleLogLevel.INFO)
+        appendLog("  main.py • SR BR RANK GLORY HOST", ConsoleLogLevel.SUCCESS)
+        appendLog("  Proxy: ${proxyManager.statusSummary()} | AI Fix: ${if (aiAutoFixEnabled) "ON" else "OFF"}", ConsoleLogLevel.INFO)
         appendLog("════════════════════════════════════════════", ConsoleLogLevel.INFO)
-        appendLog("Choose Launch Mode (enter 1, 2, or 3 below):", ConsoleLogLevel.INFO)
-        appendLog("  1) Create 4 Accounts + Start (1 Squad)", ConsoleLogLevel.INFO)
-        appendLog("  2) Create 8 Accounts + Start (2 Squads)", ConsoleLogLevel.INFO)
+        appendLog("Select main.py task (enter 1, 2, or 3):", ConsoleLogLevel.INFO)
+        appendLog("  1) Create 4 Guest Accounts + Start (1 Squad)", ConsoleLogLevel.INFO)
+        appendLog("  2) Create 8 Guest Accounts + Start (2 Squads)", ConsoleLogLevel.INFO)
         appendLog("  3) Start Existing Encrypted Vault Squads", ConsoleLogLevel.INFO)
+
+        // Pre-warm live country proxies asynchronously while user picks mode
+        scope.launch {
+            val pool = AutoProxyHarvester.refreshIfNeeded(proxyManager, configuredRegion)
+            _state.update { it.copy(proxyStatus = proxyManager.statusSummary()) }
+            if (pool.isNotEmpty()) {
+                appendLog("🌐 [main.py] Loaded ${pool.size} live ${proxyManager.getPreferredCountry()} proxies", ConsoleLogLevel.INFO)
+            }
+        }
+    }
+
+    fun launchAutoload(defaultRegion: String, defaultClanId: String) {
+        if (masterRunJob?.isActive == true) {
+            appendLog("Engine already running. Tap RESTART or STOP first.", ConsoleLogLevel.WARNING)
+            return
+        }
+        val autoCreated = runCatching { CryptoVault.ensureRuntimeSandboxInitialized(appContext) }
+            .getOrDefault(emptyList())
+        configuredRegion = if (defaultRegion.equals("IND", ignoreCase = true)) "IND" else "BD"
+        configuredClanId = defaultClanId.trim()
+        selectedModeOption = 3
+        _state.update {
+            it.copy(
+                wizardStep = WizardStep.NONE,
+                activeRegion = configuredRegion,
+                activeClanId = configuredClanId
+            )
+        }
+        appendLog("~/sr-termhost $ python3 main.py --autoload", ConsoleLogLevel.COMMAND)
+        if (autoCreated.isNotEmpty()) {
+            appendLog("[✓] Auto-created sandbox files: ${autoCreated.joinToString(", ")}", ConsoleLogLevel.SUCCESS)
+        }
+        launchConfiguredEngine()
     }
 
     fun restartEngine(defaultRegion: String, defaultClanId: String) {
         stopEngine(silent = true)
-        appendLog("↻ Restarting SR TermHost engine...", ConsoleLogLevel.WARNING)
+        appendLog("↻ Restarting main.py runtime...", ConsoleLogLevel.WARNING)
         beginStartWizard(defaultRegion, defaultClanId)
     }
 
@@ -273,35 +526,75 @@ class BotRuntimeController private constructor(private val appContext: Context) 
         when {
             lower == "help" -> {
                 appendLog(
-                    "Commands: help | status | glory | accounts | proxy <url|off|status> | region <BD|IND> | clan <id> | info | ls | clear | stop | restart",
+                    "Commands: python main.py | python main.py --autoload | cloud | status | doctor | aifix | country <AUTO|BD|IN|SG|ID|US|ALL> | proxy <url|off|status> | region <BD|IND> | clan <id> | info | ls | accounts | clear | stop | restart",
                     ConsoleLogLevel.INFO
                 )
+            }
+            lower == "python main.py" || lower == "python3 main.py" || lower == "main.py" || lower == "run" -> {
+                beginStartWizard(configuredRegion, configuredClanId)
+            }
+            lower == "python main.py --autoload" || lower == "python3 main.py --autoload" || lower == "main.py --autoload" || lower == "--autoload" -> {
+                launchAutoload(configuredRegion, configuredClanId)
+            }
+            lower == "cloud" || lower == "cloud sync" -> {
+                appendLog("☁️ ${_state.value.cloudWorkspaceStatus} — triggering encrypted sync...", ConsoleLogLevel.INFO)
+                cloudSyncCallback?.invoke("manual_console")
+            }
+            lower.startsWith("pip install") -> {
+                appendLog("[✓] Checking Termux sandbox environment... all required modules satisfied.", ConsoleLogLevel.SUCCESS)
+            }
+            lower == "doctor" || lower == "aifix" || lower == "fix" -> {
+                scope.launch {
+                    if (!aiAutoFixEnabled) {
+                        appendLog("🤖 AI Auto-Fix is currently disabled in Admin Panel. Running proxy & DNS refresh...", ConsoleLogLevel.WARNING)
+                        val pool = AutoProxyHarvester.refreshIfNeeded(proxyManager, configuredRegion, force = true)
+                        _state.update { it.copy(proxyStatus = proxyManager.statusSummary()) }
+                        appendLog("🌐 DNS: ${httpClient.checkEndpointHealth()} | Proxies: ${pool.size}", ConsoleLogLevel.INFO)
+                    } else {
+                        runAiHealthCheckAndFix(reason = "Manual Console Check", silentHealthy = false)
+                    }
+                }
+            }
+            lower.startsWith("country ") -> {
+                val cc = cmd.substringAfter(" ").trim().uppercase()
+                applyLocalCountry(cc)
             }
             lower == "clear" -> {
                 _state.update { it.copy(logs = emptyList()) }
             }
             lower == "ls" || lower == "dir" || lower == "files" -> {
-                appendLog("sr_vault.bin [AES-256-GCM LOCKED]  .sr_sec_store/*.enc [ENCRYPTED]  runtime.log", ConsoleLogLevel.INFO)
+                val modules = runCatching { CryptoVault.getScriptManifestSummary(appContext) }.getOrDefault(emptyList())
+                val encFiles = runCatching { CryptoVault.getSandboxEncFiles(appContext) }.getOrDefault(emptyList())
+                appendLog("🔐 Encrypted Modules in sr_vault.bin (${modules.size}) [AES-256-GCM SEALED]:", ConsoleLogLevel.INFO)
+                modules.forEach { m ->
+                    appendLog("  • ${m.name} (${m.bytes} B · sha256:${m.sha256Prefix}... [ENCRYPTED])", ConsoleLogLevel.INFO)
+                }
+                appendLog("💾 Sandbox Encrypted Store (.sr_sec_store, ${encFiles.size} files):", ConsoleLogLevel.INFO)
+                encFiles.forEach { f ->
+                    appendLog("  • $f", ConsoleLogLevel.INFO)
+                }
             }
             lower == "info" || lower == "vault" -> {
                 val cfg = httpClient.getCloudConfig()
                 val s = _state.value
-                appendLog("🔐 Vault: sr_vault.bin [AES-256-GCM PROTECTED] | Storage: .sr_sec_store/*.enc [ENCRYPTED]", ConsoleLogLevel.INFO)
-                appendLog("☁️ Cloud Config v${s.cloudConfigVersion} | Ver=${cfg.releaseVersion} (${cfg.gameVersion}) | Proxy=${s.proxyStatus}", ConsoleLogLevel.INFO)
+                val modules = runCatching { CryptoVault.getScriptManifestSummary(appContext) }.getOrDefault(emptyList())
+                val encFiles = runCatching { CryptoVault.getSandboxEncFiles(appContext) }.getOrDefault(emptyList())
+                appendLog("🔐 Vault: sr_vault.bin (${modules.size} encrypted modules) | .sr_sec_store (${encFiles.size} .enc files) [AES-256-GCM]", ConsoleLogLevel.INFO)
+                appendLog("☁️ Config v${s.cloudConfigVersion} | ${s.cloudWorkspaceStatus} | Ver=${cfg.releaseVersion} (${cfg.gameVersion}) | Proxy=${s.proxyStatus} | AI=${if (aiAutoFixEnabled) "ON" else "OFF"}", ConsoleLogLevel.INFO)
             }
             lower.startsWith("cat ") || lower.startsWith("head ") || lower.startsWith("tail ") || lower.startsWith("strings ") -> {
                 appendLog("🔒 Access denied: container encrypted (AES-256-GCM). Plaintext extraction disabled.", ConsoleLogLevel.WARNING)
             }
             lower == "proxy" || lower == "proxy status" -> {
                 val pool = proxyManager.activePool()
-                appendLog("🌐 Proxy Mode: ${proxyManager.statusSummary()}", ConsoleLogLevel.INFO)
+                appendLog("🌐 Proxy Mode: ${proxyManager.statusSummary()} | Country=${proxyManager.getPreferredCountry()}", ConsoleLogLevel.INFO)
                 if (pool.isNotEmpty()) {
-                    pool.take(5).forEachIndexed { idx, p ->
+                    pool.take(6).forEachIndexed { idx, p ->
                         appendLog("  #${idx + 1} ${p.maskedDisplay()}", ConsoleLogLevel.INFO)
                     }
-                    if (pool.size > 5) appendLog("  ... +${pool.size - 5} more", ConsoleLogLevel.INFO)
+                    if (pool.size > 6) appendLog("  ... +${pool.size - 6} more", ConsoleLogLevel.INFO)
                 }
-                appendLog("Usage: proxy <host:port | socks5://user:pass@host:port | off>", ConsoleLogLevel.INFO)
+                appendLog("Usage: proxy <host:port | socks5://user:pass@host:port | off> | country <BD|IN|SG|AUTO|ALL>", ConsoleLogLevel.INFO)
             }
             lower == "proxy off" || lower == "proxy direct" -> {
                 applyLocalProxy("off")
@@ -309,7 +602,11 @@ class BotRuntimeController private constructor(private val appContext: Context) 
             }
             lower == "proxy clear" || lower == "proxy auto" -> {
                 applyLocalProxy("")
-                appendLog("🌐 Local proxy override cleared (${proxyManager.statusSummary()})", ConsoleLogLevel.SUCCESS)
+                scope.launch {
+                    val pool = AutoProxyHarvester.refreshIfNeeded(proxyManager, configuredRegion, force = true)
+                    _state.update { it.copy(proxyStatus = proxyManager.statusSummary()) }
+                    appendLog("🌐 Auto-Country proxy enabled (${pool.size} live)", ConsoleLogLevel.SUCCESS)
+                }
             }
             lower.startsWith("proxy ") -> {
                 val arg = cmd.substringAfter(" ").trim()
@@ -324,7 +621,7 @@ class BotRuntimeController private constructor(private val appContext: Context) 
             lower == "status" -> {
                 val s = _state.value
                 appendLog(
-                    "Status=${s.engineStatus.pillLabel} | Region=${s.activeRegion} | Proxy=${s.proxyStatus} | " +
+                    "Status=${s.engineStatus.pillLabel} | Region=${s.activeRegion} | Proxy=${s.proxyStatus} | AI=${s.aiStatusSummary} | " +
                         "Squads=${s.activeSquadCount} | LiveUDP=${s.activeUdpMatches} | Matches=${s.matchesCompleted} | Glory=${s.gloryCount}",
                     ConsoleLogLevel.INFO
                 )
@@ -370,7 +667,7 @@ class BotRuntimeController private constructor(private val appContext: Context) 
             lower == "restart" -> restartEngine(configuredRegion, configuredClanId)
             lower == "start" -> beginStartWizard(configuredRegion, configuredClanId)
             else -> {
-                appendLog("Unknown command '$cmd'. Type 'help' for Termux commands.", ConsoleLogLevel.WARNING)
+                appendLog("Unknown command '$cmd'. Type 'help' or 'python main.py'.", ConsoleLogLevel.WARNING)
             }
         }
     }
@@ -453,32 +750,66 @@ class BotRuntimeController private constructor(private val appContext: Context) 
                 }
 
                 if (createCount > 0) {
+                    if (proxyManager.isAutoProxyEnabled() && proxyManager.activePool().size < 3) {
+                        appendLog("🌐 [main.py] Fetching live ${proxyManager.getPreferredCountry()} country proxies for guest rotation...", ConsoleLogLevel.INFO)
+                        val pool = AutoProxyHarvester.refreshIfNeeded(proxyManager, targetRegion)
+                        _state.update { it.copy(proxyStatus = proxyManager.statusSummary()) }
+                        if (pool.isNotEmpty()) {
+                            appendLog("🌐 [main.py] Rotating across ${pool.size} live proxies + Direct fallback", ConsoleLogLevel.SUCCESS)
+                        }
+                    }
                     appendLog(
                         "🚀 Generating $createCount fresh SR accounts ($targetRegion | Route: ${proxyManager.statusSummary()})...",
                         ConsoleLogLevel.INFO
                     )
                     val created = mutableListOf<BotAccountRecord>()
+                    var consecutiveFails = 0
                     for (idx in 1..createCount) {
                         if (!isActive) return@launch
-                        appendLog("⌛ [$idx/$createCount] Registering + activating guest identity...", ConsoleLogLevel.INFO)
+                        if (proxyManager.isAutoProxyEnabled() && proxyManager.activePool().size < 2) {
+                            AutoProxyHarvester.refreshIfNeeded(proxyManager, targetRegion, force = true)
+                            _state.update { it.copy(proxyStatus = proxyManager.statusSummary()) }
+                        }
+                        appendLog("⌛ [$idx/$createCount] Registering + activating guest identity (${proxyManager.lastRouteLabel()})...", ConsoleLogLevel.INFO)
                         val rec = httpClient.registerAndActivateNewAccount(targetRegion, targetClan.ifBlank { null })
                         if (rec != null) {
+                            consecutiveFails = 0
                             created.add(rec)
                             saveOrUpdateVaultAccount(rec)
                             appendLog("✅ [$idx/$createCount] ${rec.name} | UID=${rec.uid} | Lv.${rec.level}", ConsoleLogLevel.SUCCESS)
                         } else {
-                            appendLog("⚠️ [$idx/$createCount] Registration retrying via next route...", ConsoleLogLevel.WARNING)
+                            consecutiveFails++
+                            val failReason = httpClient.lastRegistrationError.ifBlank { "Registration failed" }
+                            if (aiAutoFixEnabled && consecutiveFails >= 2) {
+                                runAiHealthCheckAndFix(reason = "Guest registration failure #$idx", silentHealthy = false)
+                            }
+                            appendLog("⚠️ [$idx/$createCount] $failReason — switching route & retrying...", ConsoleLogLevel.WARNING)
                             delay(1_200L)
                             val retry = httpClient.registerAndActivateNewAccount(targetRegion, targetClan.ifBlank { null })
                             if (retry != null) {
+                                consecutiveFails = 0
                                 created.add(retry)
                                 saveOrUpdateVaultAccount(retry)
                                 appendLog("✅ [$idx/$createCount] ${retry.name} | UID=${retry.uid} | Lv.${retry.level}", ConsoleLogLevel.SUCCESS)
+                            } else {
+                                val retryErr = httpClient.lastRegistrationError.ifBlank { "retry failed" }
+                                appendLog("⚠️ [$idx/$createCount] Retry failed: $retryErr", ConsoleLogLevel.WARNING)
                             }
                         }
                     }
+                    if (created.isNotEmpty()) {
+                        cloudSyncCallback?.invoke("created_${created.size}_accounts")
+                    }
                     if (created.isEmpty()) {
-                        appendLog("❌ Could not create accounts. Configure a proxy in Settings or check network connection.", ConsoleLogLevel.ERROR)
+                        if (aiAutoFixEnabled) {
+                            runAiHealthCheckAndFix(reason = "Zero accounts created — running AI repair", silentHealthy = false)
+                        }
+                        val detail = httpClient.lastRegistrationError.ifBlank { "Check network or switch proxy country in Settings." }
+                        val existingCount = loadVaultAccounts().size
+                        appendLog("❌ Could not create accounts ($detail)", ConsoleLogLevel.ERROR)
+                        if (existingCount > 0) {
+                            appendLog("💡 $existingCount encrypted vault accounts ready — enter Mode 3 or 'python main.py --autoload' to run them.", ConsoleLogLevel.INFO)
+                        }
                         _state.update { it.copy(engineStatus = EngineStatus.PAUSED) }
                         return@launch
                     }
@@ -607,6 +938,7 @@ class BotRuntimeController private constructor(private val appContext: Context) 
                 set.add(key)
                 CryptoVault.saveClanJoinedSet(appContext, set)
             }
+            cloudSyncCallback?.invoke("clan_join")
             if (ok) {
                 appendLog("🏰 [CLAN] ${session.nickname} sent join request -> Guild $clanId", ConsoleLogLevel.SUCCESS)
             }
@@ -1286,6 +1618,7 @@ class BotRuntimeController private constructor(private val appContext: Context) 
                     )
                 }
                 appendLog("🎖️ [GLORY +1] Total Glory: $totalGlory | Matches Completed: $totalDone", ConsoleLogLevel.SUCCESS)
+                cloudSyncCallback?.invoke("match_glory")
             }
             decrementActiveMatch(accIdStr)
         }

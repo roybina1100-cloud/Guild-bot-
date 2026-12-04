@@ -64,23 +64,105 @@ class TermHostViewModel(
     val dialogState: StateFlow<TermHostDialogUiState> = _dialogState.asStateFlow()
 
     init {
+        controller.cloudSyncCallback = { reason ->
+            viewModelScope.launch(Dispatchers.IO) {
+                syncCloudWorkspacePush(reason = reason, quiet = true)
+            }
+        }
         viewModelScope.launch(Dispatchers.IO) {
             val cached = prefsRepo.getSnapshot()
             controller.setConfiguredRegionAndClan(cached.region, cached.clanId)
             controller.applyLocalProxy(cached.localProxy)
+            if (!cached.proxyCountry.equals("AUTO", ignoreCase = true)) {
+                controller.applyLocalCountry(cached.proxyCountry)
+            }
             if (cached.keyCode.isNotBlank()) {
                 silentRevalidateCachedKey(cached.keyCode)
             }
+            syncCloudWorkspacePull(quiet = true)
         }
         viewModelScope.launch {
             appConfig.collect { cfg ->
                 controller.applyCloudConfig(cfg)
+                val savedCc = prefsRepo.getSnapshot().proxyCountry
+                if (!savedCc.equals("AUTO", ignoreCase = true)) {
+                    controller.applyLocalCountry(savedCc)
+                }
                 if (cfg.maintenanceEnabled && controller.state.value.engineStatus == EngineStatus.RUNNING) {
                     controller.stopEngine(silent = true)
                     TermHostService.stopService(appContext)
                     _dialogState.update { it.copy(showMaintenanceDialog = true) }
                     controller.appendLog("Maintenance mode enabled by admin — engine paused.", ConsoleLogLevel.WARNING)
                 }
+            }
+        }
+    }
+
+    override fun onCleared() {
+        controller.cloudSyncCallback = null
+        super.onCleared()
+    }
+
+    private suspend fun syncCloudWorkspacePull(quiet: Boolean) {
+        val snapshot = prefsRepo.getSnapshot()
+        val workspaceId = licenseRepo.resolveWorkspaceId(snapshot.keyCode, _dialogState.value.deviceId)
+        controller.updateCloudWorkspaceStatus("Cloud: Syncing ($workspaceId)...")
+        licenseRepo.fetchWorkspaceSnapshot(workspaceId)
+            .onSuccess { remoteDoc ->
+                if (remoteDoc != null) {
+                    val added = CryptoVault.mergeCloudWorkspace(
+                        context = appContext,
+                        encryptedAccountsBlob = remoteDoc.encryptedAccountsBlob,
+                        encryptedDevicesBlob = remoteDoc.encryptedDevicesBlob,
+                        encryptedClanStateBlob = remoteDoc.encryptedClanStateBlob,
+                        encryptedTeamsBlob = remoteDoc.encryptedTeamsBlob,
+                        remoteGlory = remoteDoc.gloryCount.toInt()
+                    )
+                    controller.reloadFromVaultAfterCloudMerge()
+                    controller.updateCloudWorkspaceStatus("Cloud: Synced ($workspaceId v${remoteDoc.syncVersion})")
+                    if (!quiet || added > 0) {
+                        controller.appendLog(
+                            "☁️ Cloud workspace synced ($workspaceId v${remoteDoc.syncVersion}${if (added > 0) " · +$added bots" else ""})",
+                            ConsoleLogLevel.SUCCESS
+                        )
+                    }
+                    syncCloudWorkspacePush(reason = "merge_sync", quiet = true)
+                } else {
+                    syncCloudWorkspacePush(reason = "initial_seed", quiet = quiet)
+                }
+            }
+            .onFailure { err ->
+                controller.updateCloudWorkspaceStatus("Cloud: Local .enc active")
+                if (!quiet) {
+                    controller.appendLog(
+                        "☁️ Cloud sync offline (${err.localizedMessage ?: "unreachable"}) — using encrypted local store.",
+                        ConsoleLogLevel.WARNING
+                    )
+                }
+            }
+    }
+
+    private suspend fun syncCloudWorkspacePush(reason: String, quiet: Boolean = false) {
+        val snapshot = prefsRepo.getSnapshot()
+        val workspaceId = licenseRepo.resolveWorkspaceId(snapshot.keyCode, _dialogState.value.deviceId)
+        val state = controller.state.value
+        val blobs = runCatching { CryptoVault.exportCloudEncryptedBlobs(appContext) }.getOrNull() ?: return
+        licenseRepo.pushWorkspaceSnapshot(
+            workspaceId = workspaceId,
+            gloryCount = state.gloryCount,
+            matchesCompleted = state.matchesCompleted,
+            activeRegion = state.activeRegion,
+            activeClanId = state.activeClanId,
+            encryptedBlobs = blobs
+        ).onSuccess { ver ->
+            controller.updateCloudWorkspaceStatus("Cloud: Synced ($workspaceId v$ver)")
+            if (reason == "manual_console" || !quiet) {
+                controller.appendLog("☁️ Cloud storage synced ($workspaceId v$ver | AES-256-GCM)", ConsoleLogLevel.SUCCESS)
+            }
+        }.onFailure { err ->
+            controller.updateCloudWorkspaceStatus("Cloud: Local .enc (Sync queued)")
+            if (reason == "manual_console") {
+                controller.appendLog("☁️ Cloud sync failed: ${err.localizedMessage ?: "network error"}", ConsoleLogLevel.WARNING)
             }
         }
     }
@@ -259,6 +341,9 @@ class TermHostViewModel(
                         "🔓 License unlocked (${res.key.keyCode} | Devices ${res.activeDevicesCount}/${res.maxDevices})",
                         ConsoleLogLevel.SUCCESS
                     )
+                    viewModelScope.launch(Dispatchers.IO) {
+                        syncCloudWorkspacePull(quiet = false)
+                    }
                     val cfg = appConfig.value
                     if (cfg.maintenanceEnabled) {
                         _dialogState.update { it.copy(showMaintenanceDialog = true) }
@@ -294,19 +379,28 @@ class TermHostViewModel(
         _dialogState.update { it.copy(showSettingsDialog = false) }
     }
 
-    fun saveSettings(region: String, clanId: String, localProxy: String) {
+    fun saveSettings(region: String, clanId: String, localProxy: String, proxyCountry: String) {
         viewModelScope.launch {
             val cleanProxy = localProxy.trim()
+            val cleanCountry = proxyCountry.trim().uppercase().ifBlank { "AUTO" }
             prefsRepo.saveRegion(region)
             prefsRepo.saveClanId(clanId)
             prefsRepo.saveLocalProxy(cleanProxy)
+            prefsRepo.saveProxyCountry(cleanCountry)
             controller.setConfiguredRegionAndClan(region, clanId)
             controller.applyLocalProxy(cleanProxy)
+            controller.applyLocalCountry(cleanCountry)
             _dialogState.update { it.copy(showSettingsDialog = false) }
             controller.appendLog(
-                "Settings updated: Region=$region, Clan=${clanId.ifBlank { "SKIP" }}, Proxy=${controller.state.value.proxyStatus}",
+                "Settings updated: Region=$region, Clan=${clanId.ifBlank { "SKIP" }}, Country=$cleanCountry, Proxy=${controller.state.value.proxyStatus}",
                 ConsoleLogLevel.INFO
             )
+        }
+    }
+
+    fun triggerAiHealthCheck() {
+        viewModelScope.launch {
+            controller.runAiHealthCheckAndFix(reason = "User Requested Check", silentHealthy = false)
         }
     }
 

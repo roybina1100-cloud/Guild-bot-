@@ -7,12 +7,14 @@ import android.widget.Toast
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -432,6 +434,72 @@ fun AdminPanelScreen(
                                     .border(1.dp, TermHostPalette.NeonCyan, RoundedCornerShape(50))
                                     .padding(horizontal = 8.dp, vertical = 3.dp)
                             )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.admin_ai_autofix_toggle),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TermHostPalette.NeonCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = uiState.aiAutoFixEnabled,
+                                onCheckedChange = { viewModel.updateAiAutoFixEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = TermHostPalette.BgDeep,
+                                    checkedTrackColor = TermHostPalette.NeonCyan
+                                ),
+                                modifier = Modifier.testTag("admin_ai_autofix_switch")
+                            )
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = stringResource(R.string.admin_auto_proxy_toggle),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = TermHostPalette.TextSecondary,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Switch(
+                                checked = uiState.autoProxyEnabled,
+                                onCheckedChange = { viewModel.updateAutoProxyEnabled(it) },
+                                colors = SwitchDefaults.colors(
+                                    checkedThumbColor = TermHostPalette.BgDeep,
+                                    checkedTrackColor = TermHostPalette.NeonGreen
+                                ),
+                                modifier = Modifier.testTag("admin_auto_proxy_switch")
+                            )
+                        }
+
+                        Text(
+                            text = stringResource(R.string.admin_proxy_country_label),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = TermHostPalette.TextMuted
+                        )
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("AUTO", "BD", "IN", "SG", "ID", "US", "ALL").forEach { cc ->
+                                FilterChip(
+                                    selected = uiState.proxyCountry.equals(cc, ignoreCase = true),
+                                    onClick = { viewModel.updateProxyCountry(cc) },
+                                    label = { Text(cc) },
+                                    colors = FilterChipDefaults.filterChipColors(
+                                        selectedContainerColor = TermHostPalette.PillGreenFill,
+                                        selectedLabelColor = TermHostPalette.NeonGreen
+                                    )
+                                )
+                            }
                         }
 
                         Row(

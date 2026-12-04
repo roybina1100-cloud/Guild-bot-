@@ -2,6 +2,7 @@ package com.example.engine
 
 import java.net.InetSocketAddress
 import java.net.Proxy
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicInteger
 
 enum class ProxyType {
@@ -15,8 +16,11 @@ data class ProxySpec(
     val host: String,
     val port: Int,
     val username: String? = null,
-    val password: String? = null
+    val password: String? = null,
+    val country: String = "AUTO"
 ) {
+    fun uniqueKey(): String = "${type.name}:$host:$port"
+
     fun toJavaProxy(): Proxy {
         val jType = when (type) {
             ProxyType.HTTP -> Proxy.Type.HTTP
@@ -25,14 +29,17 @@ data class ProxySpec(
         return Proxy(jType, InetSocketAddress.createUnresolved(host, port))
     }
 
-    fun maskedDisplay(): String = "${type.name.lowercase()}://$host:$port"
+    fun maskedDisplay(): String {
+        val tag = if (country.isNotBlank() && !country.equals("AUTO", ignoreCase = true)) " [$country]" else ""
+        return "${type.name.lowercase()}://$host:$port$tag"
+    }
 }
 
 object ProxyParser {
 
-    fun parseLine(rawLine: String): ProxySpec? {
+    fun parseLine(rawLine: String, defaultCountry: String = "AUTO"): ProxySpec? {
         val trimmed = rawLine.trim()
-        if (trimmed.isEmpty()) return null
+        if (trimmed.isEmpty() || trimmed.startsWith("#")) return null
         val lower = trimmed.lowercase()
         if (lower == "off" || lower == "none" || lower == "direct") return null
 
@@ -88,7 +95,7 @@ object ProxyParser {
                 val u = colonParts[2].trim()
                 val pw = colonParts[3].trim()
                 if (h.isNotEmpty()) {
-                    return ProxySpec(trimmed, type, h, p, u.ifEmpty { null }, pw.ifEmpty { null })
+                    return ProxySpec(trimmed, type, h, p, u.ifEmpty { null }, pw.ifEmpty { null }, defaultCountry)
                 }
             }
         }
@@ -105,15 +112,16 @@ object ProxyParser {
             host = host,
             port = port,
             username = user,
-            password = pass
+            password = pass,
+            country = defaultCountry
         )
     }
 
-    fun parsePool(rawText: String): List<ProxySpec> {
+    fun parsePool(rawText: String, defaultCountry: String = "AUTO"): List<ProxySpec> {
         if (rawText.isBlank()) return emptyList()
         return rawText
             .split('\n', '\r', ',', ';')
-            .mapNotNull { parseLine(it) }
+            .mapNotNull { parseLine(it, defaultCountry) }
             .distinctBy { "${it.type}:${it.host}:${it.port}:${it.username.orEmpty()}" }
     }
 }
@@ -121,22 +129,55 @@ object ProxyParser {
 class ProxyRotationManager {
     private val lock = Any()
     private val rrIndex = AtomicInteger(0)
+    private val cooldownUntilMap = ConcurrentHashMap<String, Long>()
 
     @Volatile private var cloudEnabled: Boolean = false
     @Volatile private var cloudPool: List<ProxySpec> = emptyList()
+    @Volatile private var autoEnabled: Boolean = true
+    @Volatile private var preferredCountry: String = "AUTO"
+    @Volatile private var autoPool: List<ProxySpec> = emptyList()
     @Volatile private var localRaw: String = ""
     @Volatile private var localPool: List<ProxySpec> = emptyList()
+    @Volatile private var lastActiveRouteLabel: String = "Direct (Auto)"
+    @Volatile private var lastWorkingRoute: ProxySpec? = null
 
-    fun updateCloudConfig(enabled: Boolean, rawList: String) {
+    fun updateCloudConfig(
+        enabled: Boolean,
+        rawList: String,
+        autoProxyEnabled: Boolean = true,
+        country: String = "AUTO"
+    ) {
         synchronized(lock) {
             cloudEnabled = enabled
-            cloudPool = if (enabled) ProxyParser.parsePool(rawList) else emptyList()
+            autoEnabled = autoProxyEnabled
+            preferredCountry = normalizeCountry(country)
+            cloudPool = if (enabled) ProxyParser.parsePool(rawList, preferredCountry) else emptyList()
         }
     }
+
+    fun updateAutoProxyPool(proxies: List<ProxySpec>) {
+        synchronized(lock) {
+            autoPool = proxies.distinctBy { it.uniqueKey() }
+        }
+    }
+
+    fun setPreferredCountry(country: String) {
+        synchronized(lock) {
+            preferredCountry = normalizeCountry(country)
+            autoPool = emptyList()
+            lastWorkingRoute = null
+            cooldownUntilMap.clear()
+        }
+    }
+
+    fun getPreferredCountry(): String = preferredCountry
+
+    fun isAutoProxyEnabled(): Boolean = autoEnabled && !isForceDirect()
 
     fun updateLocalOverride(rawInput: String) {
         synchronized(lock) {
             localRaw = rawInput.trim()
+            lastWorkingRoute = null
             localPool = if (localRaw.equals("off", ignoreCase = true) || localRaw.equals("direct", ignoreCase = true)) {
                 emptyList()
             } else {
@@ -148,45 +189,113 @@ class ProxyRotationManager {
     fun isForceDirect(): Boolean =
         localRaw.equals("off", ignoreCase = true) || localRaw.equals("direct", ignoreCase = true)
 
+    fun markProxySuccess(proxy: ProxySpec?) {
+        if (proxy == null) {
+            lastWorkingRoute = null
+            lastActiveRouteLabel = "Direct (Verified)"
+            return
+        }
+        cooldownUntilMap.remove(proxy.uniqueKey())
+        lastWorkingRoute = proxy
+        lastActiveRouteLabel = proxy.maskedDisplay()
+    }
+
+    fun markProxyFailed(proxy: ProxySpec?) {
+        if (proxy == null) return
+        if (lastWorkingRoute?.uniqueKey() == proxy.uniqueKey()) {
+            lastWorkingRoute = null
+        }
+        // Cooldown dead/blocked proxy for 5 minutes so rotation advances cleanly
+        cooldownUntilMap[proxy.uniqueKey()] = System.currentTimeMillis() + 300_000L
+    }
+
+    fun clearCooldowns() {
+        cooldownUntilMap.clear()
+    }
+
     fun activePool(): List<ProxySpec> = synchronized(lock) {
         if (isForceDirect()) return emptyList()
+        val now = System.currentTimeMillis()
         val combined = linkedMapOf<String, ProxySpec>()
-        localPool.forEach { combined["${it.type}:${it.host}:${it.port}"] = it }
+        localPool.forEach { combined[it.uniqueKey()] = it }
         if (cloudEnabled) {
-            cloudPool.forEach { combined.putIfAbsent("${it.type}:${it.host}:${it.port}", it) }
+            cloudPool.forEach { combined.putIfAbsent(it.uniqueKey(), it) }
         }
-        combined.values.toList()
+        if (autoEnabled) {
+            autoPool.forEach { combined.putIfAbsent(it.uniqueKey(), it) }
+        }
+        combined.values.filter { spec ->
+            val until = cooldownUntilMap[spec.uniqueKey()] ?: 0L
+            now >= until
+        }
     }
 
     /**
-     * Returns ordered list of routes to try:
-     * - If local or cloud proxies are active: rotated proxies first, then null (Direct fallback).
-     * - Otherwise: listOf(null) (Direct).
+     * Returns rotated routes to try across guest generation and worker sessions:
+     * prioritizes manual/cloud/last-working proxies, caps public auto-proxies per call at 2
+     * so Direct (null) is always reached quickly without stalling.
      */
     fun candidateRoutes(): List<ProxySpec?> {
         val pool = activePool()
         if (pool.isEmpty()) return listOf(null)
-        val start = Math.floorMod(rrIndex.getAndIncrement(), pool.size)
-        val ordered = ArrayList<ProxySpec?>(pool.size + 1)
-        for (i in pool.indices) {
-            ordered.add(pool[(start + i) % pool.size])
+        val hasExplicit = localPool.isNotEmpty() || (cloudEnabled && cloudPool.isNotEmpty())
+        val maxProxiesPerCall = if (hasExplicit) pool.size.coerceAtMost(3) else pool.size.coerceAtMost(2)
+        val ordered = ArrayList<ProxySpec?>(maxProxiesPerCall + 2)
+        val working = lastWorkingRoute
+        if (working != null && pool.any { it.uniqueKey() == working.uniqueKey() }) {
+            ordered.add(working)
         }
-        ordered.add(null) // Always keep Direct as final fallback so user is never bricked by a dead proxy
+        val start = Math.floorMod(rrIndex.getAndIncrement(), pool.size)
+        for (i in 0 until pool.size) {
+            if (ordered.size >= maxProxiesPerCall) break
+            val cand = pool[(start + i) % pool.size]
+            if (ordered.none { it?.uniqueKey() == cand.uniqueKey() }) {
+                ordered.add(cand)
+            }
+        }
+        ordered.add(null) // Direct fallback always guaranteed
         return ordered
     }
 
-    fun preferredSocksProxyOrNull(): ProxySpec? =
-        activePool().firstOrNull { it.type == ProxyType.SOCKS }
+    fun preferredSocksProxyOrNull(): ProxySpec? {
+        val pool = activePool()
+        if (pool.isEmpty()) return null
+        val socks = pool.filter { it.type == ProxyType.SOCKS }
+        if (socks.isEmpty()) return null
+        val idx = Math.floorMod(rrIndex.get(), socks.size)
+        return socks[idx]
+    }
+
+    fun autoPoolCount(): Int = synchronized(lock) { autoPool.size }
+
+    fun lastRouteLabel(): String = lastActiveRouteLabel
 
     fun statusSummary(): String {
         if (isForceDirect()) return "Direct (Local Override)"
         val localCount = localPool.size
         val cloudCount = if (cloudEnabled) cloudPool.size else 0
+        val autoCount = if (autoEnabled) autoPool.size else 0
+        val ccTag = if (preferredCountry == "AUTO") "Auto-Country" else preferredCountry
         return when {
-            localCount > 0 && cloudCount > 0 -> "Local ($localCount) + Cloud ($cloudCount)"
-            localCount > 0 -> "Local Proxy ($localCount)"
+            localCount > 0 -> "Local ($localCount)" + if (cloudCount + autoCount > 0) " + Pool (${cloudCount + autoCount})" else ""
+            cloudCount > 0 && autoCount > 0 -> "Cloud ($cloudCount) + $ccTag ($autoCount)"
             cloudCount > 0 -> "Cloud Proxy ($cloudCount)"
+            autoCount > 0 -> "$ccTag Proxy ($autoCount live)"
+            autoEnabled -> "$ccTag (Ready + Direct)"
             else -> "Direct (Auto)"
+        }
+    }
+
+    companion object {
+        fun normalizeCountry(raw: String): String {
+            val clean = raw.trim().uppercase()
+            return when (clean) {
+                "", "AUTO", "REGION" -> "AUTO"
+                "IND", "INDIA" -> "IN"
+                "BD", "BANGLADESH" -> "BD"
+                "ALL", "ANY", "GLOBAL" -> "ALL"
+                else -> clean.take(8)
+            }
         }
     }
 }

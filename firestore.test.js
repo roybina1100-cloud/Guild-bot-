@@ -60,6 +60,9 @@ test("App config settings: accountless admin write/update succeeds; probing othe
       telegramUrl: "https://t.me/srgamerpro",
       proxyEnabled: true,
       proxyList: "socks5://127.0.0.1:1080",
+      autoProxyEnabled: true,
+      proxyCountry: "AUTO",
+      aiAutoFixEnabled: true,
       releaseVersion: "OB55",
       gameVersion: "1.132.21",
       loginUrl: "https://loginbp.ppmainecoonghj.com/",
@@ -80,13 +83,16 @@ test("App config settings: accountless admin write/update succeeds; probing othe
       maintenanceEnabled: false,
       proxyEnabled: true,
       proxyList: "http://user:pass@1.2.3.4:8080\nsocks5://5.6.7.8:1080",
+      autoProxyEnabled: true,
+      proxyCountry: "BD",
+      aiAutoFixEnabled: false,
       configVersion: 2,
       updatedBy: "sr_admin",
       updatedAt: new Date(Date.now() - 1000),
     })
   );
 
-  // Reject invalid configVersion or oversized nickPrefix or ghost field
+  // Reject invalid configVersion, oversized nickPrefix/proxyCountry, wrong type, or ghost field
   await assertFails(
     db.collection("app_config").doc("settings").update({
       configVersion: 0,
@@ -97,6 +103,20 @@ test("App config settings: accountless admin write/update succeeds; probing othe
   await assertFails(
     db.collection("app_config").doc("settings").update({
       nickPrefix: "TOOLONGPREFIX123",
+      updatedBy: "sr_admin",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    db.collection("app_config").doc("settings").update({
+      proxyCountry: "TOOLONGCOUNTRYCODE",
+      updatedBy: "sr_admin",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    db.collection("app_config").doc("settings").update({
+      aiAutoFixEnabled: "yes",
       updatedBy: "sr_admin",
       updatedAt: new Date(Date.now() - 500),
     })
@@ -206,3 +226,79 @@ test("Device binding: binds within maxDevices, enforces expiry and device cap", 
     })
   );
 });
+
+test("Bot workspaces: encrypted cloud workspace create/get/update succeeds; list, delete, and invalid IDs/fields rejected", async () => {
+  const db = testEnv.unauthenticatedContext().firestore();
+  const now = new Date(Date.now() - 5000);
+
+  // Invalid workspace prefix or collection list rejected
+  await assertFails(db.collection("bot_workspaces").get());
+  await assertFails(
+    db.collection("bot_workspaces").doc("INVALID_WS_1").set({
+      workspaceId: "INVALID_WS_1",
+      gloryCount: 0,
+      matchesCompleted: 0,
+      activeRegion: "IND",
+      encryptedAccountsBlob: "ENC1",
+      encryptedDevicesBlob: "ENC2",
+      encryptedClanStateBlob: "ENC3",
+      encryptedTeamsBlob: "ENC4",
+      syncVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  // Valid WS_<keyCode> create succeeds
+  await assertSucceeds(
+    db.collection("bot_workspaces").doc("WS_SR-GAMER-AB12CD34").set({
+      workspaceId: "WS_SR-GAMER-AB12CD34",
+      gloryCount: 4,
+      matchesCompleted: 4,
+      activeRegion: "IND",
+      activeClanId: "3051630715",
+      encryptedAccountsBlob: "BASE64_ENC_ACCOUNTS",
+      encryptedDevicesBlob: "BASE64_ENC_DEVICES",
+      encryptedClanStateBlob: "BASE64_ENC_CLAN",
+      encryptedTeamsBlob: "BASE64_ENC_TEAMS",
+      autoCreatedFiles: ["vault_accounts.enc", "vault_devices.enc"],
+      syncVersion: 1,
+      createdAt: now,
+      updatedAt: now,
+    })
+  );
+
+  await assertSucceeds(db.collection("bot_workspaces").doc("WS_SR-GAMER-AB12CD34").get());
+
+  // Valid update succeeds
+  await assertSucceeds(
+    db.collection("bot_workspaces").doc("WS_SR-GAMER-AB12CD34").update({
+      gloryCount: 8,
+      matchesCompleted: 8,
+      syncVersion: 2,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject negative gloryCount, invalid region, ghost field, or delete
+  await assertFails(
+    db.collection("bot_workspaces").doc("WS_SR-GAMER-AB12CD34").update({
+      gloryCount: -1,
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    db.collection("bot_workspaces").doc("WS_SR-GAMER-AB12CD34").update({
+      activeRegion: "US",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(
+    db.collection("bot_workspaces").doc("WS_SR-GAMER-AB12CD34").update({
+      ghostField: "bad",
+      updatedAt: new Date(Date.now() - 500),
+    })
+  );
+  await assertFails(db.collection("bot_workspaces").doc("WS_SR-GAMER-AB12CD34").delete());
+});
+
